@@ -68,6 +68,9 @@ export function getElements() {
     corsHelpBanner: document.getElementById('cors-help-banner'),
     corsOpenWorkerBtn: document.getElementById('cors-open-worker-btn'),
     corsSwitchHtmlBtn: document.getElementById('cors-switch-html-btn'),
+    workerBlockedBanner: document.getElementById('worker-blocked-banner'),
+    workerBlockedText: document.getElementById('worker-blocked-text'),
+    workerBlockedSwitchHtmlBtn: document.getElementById('worker-blocked-switch-html-btn'),
 
     capabilitiesStrip: document.getElementById('capabilities-strip'),
 
@@ -170,6 +173,28 @@ export function showCorsHelp(els) {
 
 export function hideCorsHelp(els) {
   els.corsHelpBanner.hidden = true;
+}
+
+export function showWorkerBlockedHelp(els, fetchMeta = {}) {
+  if (!els.workerBlockedBanner) return;
+  if (els.workerBlockedText) {
+    if (fetchMeta.blockReason === 'challenge') {
+      els.workerBlockedText.textContent =
+        'The target site returned an anti-bot or challenge page to the Cloudflare Worker instead of its video HTML. Open the page in your browser and paste its HTML source instead.';
+    } else {
+      const bytes = Number(fetchMeta.bodyBytes);
+      const sizeText = Number.isFinite(bytes) && bytes >= 0 ? ` (${bytes} byte${bytes === 1 ? '' : 's'})` : '';
+      els.workerBlockedText.textContent =
+        `The Worker received a tiny non-HTML response${sizeText} instead of a full webpage — this site likely blocks Cloudflare Worker requests. Open the page in your browser and paste its HTML source instead.`;
+    }
+  }
+  els.workerBlockedBanner.hidden = false;
+}
+
+export function hideWorkerBlockedHelp(els) {
+  if (els.workerBlockedBanner) {
+    els.workerBlockedBanner.hidden = true;
+  }
 }
 
 function formatVideoDuration(duration) {

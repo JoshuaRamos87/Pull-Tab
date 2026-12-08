@@ -48,6 +48,33 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
   }
 }
 
+function analyzeWorkerHtmlHealth(body, videoCount, embedCount) {
+  const raw = typeof body === 'string' ? body : '';
+  const bodyBytes = typeof TextEncoder !== 'undefined'
+    ? new TextEncoder().encode(raw).length
+    : raw.length;
+
+  if (videoCount > 0 || embedCount > 0) {
+    return { bodyBytes, suspectedBlock: false, blockReason: null };
+  }
+
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    (trimmed.length < 256 && !/<(?:!doctype|html|head|body|video|iframe|script|meta)\b/i.test(trimmed))
+  ) {
+    return { bodyBytes, suspectedBlock: true, blockReason: 'stub' };
+  }
+
+  if (
+    /(?:cf-turnstile|challenge-platform|just a moment\.\.\.|attention required!\s*\|\s*cloudflare|enable javascript and cookies to continue)/i.test(trimmed)
+  ) {
+    return { bodyBytes, suspectedBlock: true, blockReason: 'challenge' };
+  }
+
+  return { bodyBytes, suspectedBlock: false, blockReason: null };
+}
+
 export class PullTabClient {
   constructor({ workerUrl = '' } = {}) {
     this.workerUrl = '';
@@ -421,13 +448,15 @@ export class PullTabClient {
         await this._probeDirectVideos(videos, finalUrl);
       }
 
+      const sortedVideos = sortVideoItems(videos);
       return {
         mode: 'worker',
         pageTitle: extracted.pageTitle,
         pageUrl: extracted.pageUrl || finalUrl,
         pagePoster: extracted.pagePoster,
-        videos: sortVideoItems(videos),
+        videos: sortedVideos,
         embeds: extracted.embeds,
+        fetchMeta: analyzeWorkerHtmlHealth(body, sortedVideos.length, extracted.embeds.length),
       };
     }
 

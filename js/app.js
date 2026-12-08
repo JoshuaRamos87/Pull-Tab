@@ -20,6 +20,8 @@ import {
   clearStatus,
   showCorsHelp,
   hideCorsHelp,
+  showWorkerBlockedHelp,
+  hideWorkerBlockedHelp,
   renderResults,
   applyResultsFilter,
   flashButtonLabel,
@@ -172,6 +174,7 @@ function initApp() {
 
     state.isExtracting = true;
     hideCorsHelp(els);
+    hideWorkerBlockedHelp(els);
     setLoading(els, true, 'url');
     showStatus(els, 'Scanning target for media streams…', 'info');
 
@@ -203,6 +206,13 @@ function initApp() {
           els,
           `Found ${videoCount} stream${videoCount === 1 ? '' : 's'} and ${embedCount} embed${embedCount === 1 ? '' : 's'}.`,
           'success'
+        );
+      } else if (result.fetchMeta?.suspectedBlock) {
+        showWorkerBlockedHelp(els, result.fetchMeta);
+        showStatus(
+          els,
+          'Target site appears to have blocked the Worker fetch. Try Paste HTML Source instead.',
+          'warning'
         );
       } else {
         showStatus(els, 'Page loaded, but no HTML5 videos, HLS playlists, or embeds were found.', 'info');
@@ -255,6 +265,7 @@ function initApp() {
   });
 
   els.tabHtml.addEventListener('click', () => {
+    hideWorkerBlockedHelp(els);
     setActiveTab(els, 'html');
     els.htmlSourceInput.focus();
   });
@@ -282,6 +293,7 @@ function initApp() {
   els.clearUrlBtn.addEventListener('click', () => {
     els.urlInput.value = '';
     hideCorsHelp(els);
+    hideWorkerBlockedHelp(els);
     clearStatus(els);
     els.urlInput.focus();
   });
@@ -318,6 +330,7 @@ function initApp() {
     }
 
     hideCorsHelp(els);
+    hideWorkerBlockedHelp(els);
     setLoading(els, true, 'html');
 
     try {
@@ -339,19 +352,32 @@ function initApp() {
     }
   });
 
-  // CORS Helper Actions
+  // CORS & Worker-Block Helper Actions
   els.corsOpenWorkerBtn.addEventListener('click', () => {
     openWorkerModal(els, client.getWorkerUrl());
   });
 
   els.corsSwitchHtmlBtn.addEventListener('click', () => {
     const enteredUrl = els.urlInput.value.trim();
+    hideCorsHelp(els);
     setActiveTab(els, 'html');
     if (enteredUrl) {
       els.htmlBaseUrlInput.value = enteredUrl;
     }
     els.htmlSourceInput.focus();
   });
+
+  if (els.workerBlockedSwitchHtmlBtn) {
+    els.workerBlockedSwitchHtmlBtn.addEventListener('click', () => {
+      const enteredUrl = els.urlInput.value.trim();
+      hideWorkerBlockedHelp(els);
+      setActiveTab(els, 'html');
+      if (enteredUrl && normalizeHttpUrl(enteredUrl)) {
+        els.htmlBaseUrlInput.value = normalizeHttpUrl(enteredUrl);
+      }
+      els.htmlSourceInput.focus();
+    });
+  }
 
   // Results Filter Bar
   els.resultsFilterBar.addEventListener('click', (event) => {
@@ -447,6 +473,7 @@ function initApp() {
     updateWorkerIndicator(els, client.getWorkerUrl());
     closeWorkerModal(els);
     hideCorsHelp(els);
+    hideWorkerBlockedHelp(els);
     showStatus(els, 'Worker proxy URL saved.', 'success');
   });
 

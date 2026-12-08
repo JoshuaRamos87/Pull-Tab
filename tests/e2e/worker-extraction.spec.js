@@ -278,4 +278,24 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     await page.reload();
     await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'direct');
   });
+
+  test('warns and offers one-click Paste HTML fallback when Worker receives a stub/blocked response', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    const targetUrl = `${env.targetUrl}/stub-blocked-page`;
+    await page.locator('#url-input').fill(targetUrl);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#worker-blocked-banner')).toBeVisible();
+    await expect(page.locator('#worker-blocked-text')).toContainText(/4 bytes/i);
+    await expect(page.locator('#status-banner')).toHaveAttribute('data-tone', 'warning');
+
+    await page.locator('#worker-blocked-switch-html-btn').click();
+    await expect(page.locator('#worker-blocked-banner')).toBeHidden();
+    await expect(page.locator('#tab-html')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#html-base-url-input')).toHaveValue(targetUrl);
+  });
 });

@@ -348,6 +348,12 @@ function createMockTargetServer(fixtureBytes) {
       return;
     }
 
+    if (pathname === '/stub-blocked-page') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : 'brb.');
+      return;
+    }
+
     if (pathname === '/404-page') {
       res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(req.method === 'HEAD' ? undefined : '<html><body>Not Found</body></html>');
