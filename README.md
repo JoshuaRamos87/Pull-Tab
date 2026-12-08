@@ -34,7 +34,7 @@ To restrict CORS to your static site origin, set `ALLOWED_ORIGIN` in `wrangler.t
 
 ## CI/CD (GitHub Actions)
 
-The workflow at `.github/workflows/deploy.yml` runs the Playwright E2E acceptance suite on pull requests and pushes to `main`/`master`, then automatically deploys `worker.js` to Cloudflare Workers via `cloudflare/wrangler-action@v3` when tests pass on push.
+The workflow at `.github/workflows/deploy.yml` runs the Playwright E2E acceptance suite on pull requests and pushes to `main`/`master`, then automatically deploys both the static frontend to GitHub Pages (`deploy-pages`) and `worker.js` to Cloudflare Workers (`deploy-worker`) via `cloudflare/wrangler-action@v3` when tests pass on push.
 
 Configure these repository secrets under **GitHub → Settings → Secrets and variables → Actions**:
 
