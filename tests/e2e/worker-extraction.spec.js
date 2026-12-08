@@ -252,4 +252,30 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     expect(fileRes.status()).toBe(400);
     expect(fileRes.headers()['access-control-allow-origin']).toBeTruthy();
   });
+
+  test('bootstraps Worker URL from config.js and persists explicit reset to Direct Mode across reload', async ({
+    page,
+  }) => {
+    await page.route('**/config.js', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: `window.PULL_TAB_CONFIG = { workerUrl: ${JSON.stringify(env.workerUrl)} };\n`,
+      });
+    });
+
+    await page.goto(env.appUrl);
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'worker');
+
+    await page.locator('#worker-status-btn').click();
+    await expect(page.locator('#worker-modal')).toBeVisible();
+    await expect(page.locator('#worker-url-input')).toHaveValue(env.workerUrl);
+
+    await page.locator('#worker-reset-btn').click();
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'direct');
+    await page.locator('#worker-close-btn').click();
+
+    await page.reload();
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'direct');
+  });
 });

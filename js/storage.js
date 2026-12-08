@@ -60,6 +60,12 @@ function normalizeStoredWorkerUrl(url) {
   return url.trim().replace(/\/+$/, '');
 }
 
+export function getStoredWorkerPreference() {
+  const raw = safeGetItem(KEYS.workerUrl);
+  if (raw === null) return null;
+  return normalizeStoredWorkerUrl(raw);
+}
+
 export function getWorkerUrl() {
   const raw = safeGetItem(KEYS.workerUrl);
   return normalizeStoredWorkerUrl(raw || '');
@@ -68,7 +74,7 @@ export function getWorkerUrl() {
 export function setWorkerUrl(url) {
   const normalized = normalizeStoredWorkerUrl(url);
   if (!normalized) {
-    safeRemoveItem(KEYS.workerUrl);
+    safeSetItem(KEYS.workerUrl, '');
     return '';
   }
   safeSetItem(KEYS.workerUrl, normalized);

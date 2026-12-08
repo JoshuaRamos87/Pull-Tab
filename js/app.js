@@ -1,7 +1,7 @@
 import { normalizeHttpUrl, formatBytes } from './extractor.js';
 import { PullTabClient } from './client.js';
 import {
-  getWorkerUrl,
+  getStoredWorkerPreference,
   setWorkerUrl,
   getTheme,
   setTheme,
@@ -53,22 +53,25 @@ function resolveInitialWorkerUrl() {
     const params = new URLSearchParams(window.location.search);
     const queryWorker = params.get('worker');
     if (queryWorker && queryWorker.trim()) {
-      const normalized = normalizeHttpUrl(queryWorker.trim());
+      const trimmed = queryWorker.trim();
+      if (trimmed.toLowerCase() === 'direct') return '';
+      const normalized = normalizeHttpUrl(trimmed);
       if (normalized) return normalized.replace(/\/+$/, '');
     }
   } catch {
     // Ignore URL search parsing errors
   }
 
-  const configWorker = window.PULL_TAB_CONFIG?.workerUrl;
-  if (typeof configWorker === 'string' && configWorker.trim()) {
-    const normalized = normalizeHttpUrl(configWorker.trim());
+  const storedPref = getStoredWorkerPreference();
+  if (storedPref !== null) {
+    if (storedPref === '') return '';
+    const normalized = normalizeHttpUrl(storedPref);
     if (normalized) return normalized.replace(/\/+$/, '');
   }
 
-  const storedWorker = getWorkerUrl();
-  if (storedWorker) {
-    const normalized = normalizeHttpUrl(storedWorker);
+  const configWorker = window.PULL_TAB_CONFIG?.workerUrl;
+  if (typeof configWorker === 'string' && configWorker.trim()) {
+    const normalized = normalizeHttpUrl(configWorker.trim());
     if (normalized) return normalized.replace(/\/+$/, '');
   }
 

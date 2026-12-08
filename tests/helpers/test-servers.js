@@ -41,12 +41,30 @@ function closeServer(server) {
   });
 }
 
-function createStaticAppServer() {
+function createStaticAppServer({ defaultWorkerUrl = '' } = {}) {
   return http.createServer((req, res) => {
     try {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
       let relPath = decodeURIComponent(reqUrl.pathname);
       if (relPath === '/') relPath = '/index.html';
+
+      if (relPath === '/config.js') {
+        const body = Buffer.from(
+          `window.PULL_TAB_CONFIG = { workerUrl: ${JSON.stringify(defaultWorkerUrl)} };\n`,
+          'utf8',
+        );
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Length': String(body.length),
+          'Cache-Control': 'no-store',
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        res.end(body);
+        return;
+      }
 
       const targetPath = path.resolve(REPO_ROOT, '.' + relPath);
       if (!targetPath.startsWith(REPO_ROOT + path.sep) && targetPath !== REPO_ROOT) {
@@ -435,10 +453,10 @@ function createMockTargetServer(fixtureBytes) {
   });
 }
 
-export async function startTestEnvironment() {
+export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
   const fixtureBytes = fs.readFileSync(FIXTURE_PATH);
 
-  const staticServer = createStaticAppServer();
+  const staticServer = createStaticAppServer({ defaultWorkerUrl });
   const workerTestServer = await createWorkerBridgeServer({ ALLOW_LOCAL_TARGETS: 'true' });
   const workerProdServer = await createWorkerBridgeServer({});
   const targetServer = createMockTargetServer(fixtureBytes);
