@@ -13,12 +13,12 @@ Because the frontend uses plain HTML5, CSS, and browser-native ES Modules with n
 
 In Direct Mode (without a Worker), Pull-Tab can analyze direct media URLs and CORS-enabled pages straight from the browser.
 
-## Paste-HTML Fallback
+## Paste-HTML Fallback & 1-Tap Bookmarklet
 
-When a website blocks cross-origin browser requests (`CORS`) and no Worker is configured, switch to the **Paste HTML** tab in Pull-Tab:
+When a website blocks cross-origin browser requests (`CORS`) or blocks Cloudflare Worker IPs, you can extract videos directly from your browser tab:
 
-1. Open the target page in your browser and copy its page source (`View Source` / DevTools).
-2. Paste the HTML into **Paste HTML** (with an optional Base URL to resolve relative media paths) and click extract.
+- **1-Tap Bookmarklet:** Open **1-Tap Bookmarklet** in Pull-Tab's footer or Paste HTML tab. On desktop, drag the **Pull-Tab** button to your bookmarks bar. On mobile Chrome, copy the bookmarklet code, save it as a bookmark named `Pull-Tab`, and run it from the address bar on any video page to send the page HTML straight into Pull-Tab.
+- **Manual Paste HTML:** Open the target page (`View Source` / `view-source:` on mobile / DevTools), paste the HTML into **Paste HTML** (with an optional Base URL to resolve relative paths), and click extract.
 
 ## Optional Cloudflare Worker Relay
 

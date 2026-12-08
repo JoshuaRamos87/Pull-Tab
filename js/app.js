@@ -1,6 +1,11 @@
 import { normalizeHttpUrl, formatBytes } from './extractor.js';
 import { PullTabClient } from './client.js';
 import {
+  buildBookmarkletCode,
+  decodeBookmarkletHash,
+  MAX_BOOKMARKLET_HTML_BYTES
+} from './bookmarklet.js';
+import {
   getStoredWorkerPreference,
   setWorkerUrl,
   getTheme,
@@ -31,6 +36,8 @@ import {
   openWorkerModal,
   closeWorkerModal,
   setWorkerTestStatus,
+  openBookmarkletModal,
+  closeBookmarkletModal,
   openHistoryDrawer,
   closeHistoryDrawer,
   renderHistory
@@ -379,6 +386,58 @@ function initApp() {
     });
   }
 
+  // 1-Tap Bookmarklet Modal
+  const handleOpenBookmarklet = () => {
+    const code = buildBookmarkletCode(window.location.href);
+    openBookmarkletModal(els, code);
+  };
+
+  if (els.openBookmarkletBtn) {
+    els.openBookmarkletBtn.addEventListener('click', handleOpenBookmarklet);
+  }
+  if (els.workerBlockedBookmarkletBtn) {
+    els.workerBlockedBookmarkletBtn.addEventListener('click', handleOpenBookmarklet);
+  }
+  if (els.footerBookmarkletBtn) {
+    els.footerBookmarkletBtn.addEventListener('click', handleOpenBookmarklet);
+  }
+
+  if (els.bookmarkletCloseBtn) {
+    els.bookmarkletCloseBtn.addEventListener('click', () => {
+      closeBookmarkletModal(els);
+    });
+  }
+  if (els.bookmarkletModal) {
+    els.bookmarkletModal.addEventListener('click', (event) => {
+      if (event.target === els.bookmarkletModal) {
+        closeBookmarkletModal(els);
+      }
+    });
+  }
+  if (els.bookmarkletCopyBtn) {
+    els.bookmarkletCopyBtn.addEventListener('click', async () => {
+      const code = els.bookmarkletCodePreview?.value || '';
+      if (!code) return;
+      const copied = await copyTextToClipboard(code);
+      if (copied) {
+        flashButtonLabel(els.bookmarkletCopyBtn, 'Copied');
+      } else {
+        els.bookmarkletCodePreview?.select();
+        showStatus(els, 'Unable to copy automatically — copy the selected code manually.', 'warning');
+      }
+    });
+  }
+  if (els.bookmarkletDragLink) {
+    els.bookmarkletDragLink.addEventListener('click', async (event) => {
+      event.preventDefault();
+      const code = els.bookmarkletCodePreview?.value || '';
+      if (code && await copyTextToClipboard(code)) {
+        flashButtonLabel(els.bookmarkletCopyBtn, 'Copied');
+        showStatus(els, 'Drag this link to your bookmarks bar on desktop — code also copied for mobile.', 'info');
+      }
+    });
+  }
+
   // Results Filter Bar
   els.resultsFilterBar.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-filter]');
@@ -517,6 +576,10 @@ function initApp() {
       closePreviewModal(els);
       return;
     }
+    if (els.bookmarkletModal && !els.bookmarkletModal.hidden) {
+      closeBookmarkletModal(els);
+      return;
+    }
     if (!els.workerModal.hidden) {
       closeWorkerModal(els);
       return;
@@ -526,7 +589,122 @@ function initApp() {
     }
   });
 
+  function ingestBookmarkletHtml(html, pageUrl) {
+    const safeUrl = normalizeHttpUrl(pageUrl);
+    if (!safeUrl || typeof html !== 'string' || !html.trim() || html.length > MAX_BOOKMARKLET_HTML_BYTES) {
+      showStatus(els, 'Bookmarklet payload was empty or invalid. Try Paste HTML Source instead.', 'warning');
+      return;
+    }
+
+    hideCorsHelp(els);
+    hideWorkerBlockedHelp(els);
+    setActiveTab(els, 'url');
+    els.urlInput.value = safeUrl;
+
+    try {
+      const result = client.analyzeHtmlSource(html, safeUrl);
+      const resolvedPageUrl = result.pageUrl || safeUrl;
+      state.currentPageUrl = resolvedPageUrl;
+
+      renderResults(els, { ...result, mode: 'bookmarklet' }, cardHandlers);
+
+      const videoCount = Array.isArray(result.videos) ? result.videos.length : 0;
+      const embedCount = Array.isArray(result.embeds) ? result.embeds.length : 0;
+
+      const updatedHistory = addHistoryEntry({
+        url: resolvedPageUrl,
+        title: result.pageTitle || resolvedPageUrl,
+        videoCount,
+        mode: 'bookmarklet'
+      });
+      refreshHistory(updatedHistory);
+
+      if (videoCount + embedCount > 0) {
+        showStatus(
+          els,
+          `Found ${videoCount} stream${videoCount === 1 ? '' : 's'} and ${embedCount} embed${embedCount === 1 ? '' : 's'} via Bookmarklet.`,
+          'success'
+        );
+      } else {
+        showStatus(els, 'Bookmarklet received page HTML, but no HTML5 videos, HLS playlists, or embeds were found.', 'info');
+      }
+    } catch (err) {
+      showStatus(els, err?.message || 'Unable to parse bookmarklet HTML.', 'error');
+    }
+  }
+
+  function initBookmarkletReceiver() {
+    const rawHash = window.location.hash || '';
+    const isBookmarkletLaunch = rawHash === '#bookmarklet' || rawHash.startsWith('#bookmarklet-data=');
+    if (!isBookmarkletLaunch) return;
+
+    try {
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    } catch {
+      // Ignore history replace failures
+    }
+
+    const fallbackPayload = decodeBookmarkletHash(rawHash);
+    const hasOpener = Boolean(window.opener && !window.opener.closed);
+
+    if (hasOpener) {
+      let handled = false;
+      let fallbackTimer = 0;
+
+      const cleanup = () => {
+        window.removeEventListener('message', onBookmarkletMessage);
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = 0;
+        }
+      };
+
+      const onBookmarkletMessage = (event) => {
+        if (handled) return;
+        if (event.source !== window.opener) return;
+        if (!event.data || event.data.type !== 'pulltab:html') return;
+
+        handled = true;
+        cleanup();
+        ingestBookmarkletHtml(event.data.html, event.data.url);
+      };
+
+      window.addEventListener('message', onBookmarkletMessage);
+      showStatus(els, 'Receiving page HTML from bookmarklet…', 'info');
+
+      try {
+        window.opener.postMessage({ type: 'pulltab:ready' }, '*');
+      } catch {
+        // Ignore postMessage failures; timer will handle fallback
+      }
+
+      fallbackTimer = setTimeout(() => {
+        if (handled) return;
+        handled = true;
+        cleanup();
+        if (fallbackPayload) {
+          ingestBookmarkletHtml(fallbackPayload.html, fallbackPayload.url);
+        } else {
+          showStatus(
+            els,
+            'Could not receive HTML from the source tab. Try copying the page source into Paste HTML Source.',
+            'warning'
+          );
+        }
+      }, 1200);
+    } else if (fallbackPayload) {
+      ingestBookmarkletHtml(fallbackPayload.html, fallbackPayload.url);
+    } else {
+      showStatus(
+        els,
+        'Opened via bookmarklet without tab access. Try Paste HTML Source instead.',
+        'warning'
+      );
+    }
+  }
+
   refreshHistory();
+  initBookmarkletReceiver();
 }
 
 if (document.readyState === 'loading') {

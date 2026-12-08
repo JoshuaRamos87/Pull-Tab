@@ -123,7 +123,10 @@
           </div>
           <div class="html-form-footer">
             <p class="form-hint">Parsed 100% locally in your browser without network requests.</p>
-            <button type="submit" id="extract-html-btn" class="primary-btn">Extract from HTML</button>
+            <div class="html-form-actions">
+              <button type="button" id="open-bookmarklet-btn" class="ghost-btn">1-Tap Bookmarklet</button>
+              <button type="submit" id="extract-html-btn" class="primary-btn">Extract from HTML</button>
+            </div>
           </div>
         </form>
       </div>
@@ -164,6 +167,7 @@
             <p id="worker-blocked-text" class="cors-text">The Worker received a blocked or incomplete response instead of the full webpage. Open the page in your browser and paste its HTML source instead.</p>
             <div class="cors-actions">
               <button type="button" id="worker-blocked-switch-html-btn" class="secondary-btn">Paste HTML Source</button>
+              <button type="button" id="worker-blocked-bookmarklet-btn" class="ghost-btn">1-Tap Bookmarklet</button>
             </div>
           </div>
         </div>
@@ -219,6 +223,8 @@
       <span>Pull-Tab · Public HTML5 &amp; Media Extractor</span>
       <span class="footer-sep" aria-hidden="true">·</span>
       <span>Client-side with optional Cloudflare Worker</span>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <button type="button" id="footer-bookmarklet-btn" class="footer-link-btn">1-Tap Bookmarklet</button>
     </div>
   </footer>
 
@@ -274,6 +280,52 @@
       <div class="modal-footer">
         <button type="button" id="worker-reset-btn" class="ghost-btn">Reset to Direct Mode</button>
         <button type="button" id="worker-save-btn" class="primary-btn">Save Worker</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1-Tap Bookmarklet Modal -->
+  <div id="bookmarklet-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bookmarklet-modal-title" hidden>
+    <div class="modal-card modal-bookmarklet">
+      <div class="modal-header">
+        <h2 id="bookmarklet-modal-title" class="modal-title">1-Tap Pull-Tab Bookmarklet</h2>
+        <button type="button" id="bookmarklet-close-btn" class="icon-close-btn" aria-label="Close bookmarklet setup">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Run Pull-Tab directly inside any webpage tab you visit so sites that block Cloudflare Workers or CORS still extract automatically.</p>
+
+        <div class="bookmarklet-block">
+          <div class="bookmarklet-block-row">
+            <div>
+              <h3 class="bookmarklet-label">Desktop</h3>
+              <p class="bookmarklet-hint">Drag this button onto your browser bookmarks bar.</p>
+            </div>
+            <a id="bookmarklet-drag-link" class="primary-btn bookmarklet-drag-link" href="#bookmarklet" draggable="true">Pull-Tab</a>
+          </div>
+        </div>
+
+        <div class="bookmarklet-block">
+          <h3 class="bookmarklet-label">Mobile (Android Chrome)</h3>
+          <ol class="bookmarklet-steps">
+            <li>Tap <strong>Copy Bookmarklet Code</strong> below.</li>
+            <li>Bookmark any page, edit the bookmark, name it <strong>Pull-Tab</strong>, and replace its URL with the copied code.</li>
+            <li>On any video page, tap the address bar, type <strong>Pull-Tab</strong>, and tap the bookmark (&#9733;) to send the page straight here.</li>
+          </ol>
+          <button type="button" id="bookmarklet-copy-btn" class="secondary-btn">Copy Bookmarklet Code</button>
+          <textarea
+            id="bookmarklet-code-preview"
+            class="code-textarea bookmarklet-code"
+            rows="3"
+            readonly
+            spellcheck="false"
+            aria-label="Bookmarklet code"
+          ></textarea>
+        </div>
       </div>
     </div>
   </div>

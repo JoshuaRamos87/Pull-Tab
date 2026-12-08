@@ -71,6 +71,9 @@ export function getElements() {
     workerBlockedBanner: document.getElementById('worker-blocked-banner'),
     workerBlockedText: document.getElementById('worker-blocked-text'),
     workerBlockedSwitchHtmlBtn: document.getElementById('worker-blocked-switch-html-btn'),
+    workerBlockedBookmarkletBtn: document.getElementById('worker-blocked-bookmarklet-btn'),
+    openBookmarkletBtn: document.getElementById('open-bookmarklet-btn'),
+    footerBookmarkletBtn: document.getElementById('footer-bookmarklet-btn'),
 
     capabilitiesStrip: document.getElementById('capabilities-strip'),
 
@@ -96,6 +99,12 @@ export function getElements() {
     workerSaveBtn: document.getElementById('worker-save-btn'),
     workerResetBtn: document.getElementById('worker-reset-btn'),
     workerCloseBtn: document.getElementById('worker-close-btn'),
+
+    bookmarkletModal: document.getElementById('bookmarklet-modal'),
+    bookmarkletCloseBtn: document.getElementById('bookmarklet-close-btn'),
+    bookmarkletDragLink: document.getElementById('bookmarklet-drag-link'),
+    bookmarkletCopyBtn: document.getElementById('bookmarklet-copy-btn'),
+    bookmarkletCodePreview: document.getElementById('bookmarklet-code-preview'),
 
     historyDrawer: document.getElementById('history-drawer'),
     historySearchInput: document.getElementById('history-search-input'),
@@ -534,6 +543,33 @@ export function setWorkerTestStatus(els, message, state = '') {
     els.workerTestStatus.dataset.state = state;
   } else {
     delete els.workerTestStatus.dataset.state;
+  }
+}
+
+export function openBookmarkletModal(els, bookmarkletCode) {
+  if (!els.bookmarkletModal) return;
+  const code = typeof bookmarkletCode === 'string' && bookmarkletCode.startsWith('javascript:')
+    ? bookmarkletCode
+    : '';
+  if (els.bookmarkletDragLink) {
+    if (code) {
+      els.bookmarkletDragLink.setAttribute('href', code);
+    } else {
+      els.bookmarkletDragLink.setAttribute('href', '#bookmarklet');
+    }
+  }
+  if (els.bookmarkletCodePreview) {
+    els.bookmarkletCodePreview.value = code;
+  }
+  els.bookmarkletModal.hidden = false;
+  if (els.bookmarkletCopyBtn) {
+    els.bookmarkletCopyBtn.focus();
+  }
+}
+
+export function closeBookmarkletModal(els) {
+  if (els.bookmarkletModal) {
+    els.bookmarkletModal.hidden = true;
   }
 }
 
