@@ -28,15 +28,85 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 /**
+ * Normalize an Origin or URL header into its scheme://host[:port] origin, or ''.
+ */
+function normalizeOrigin(rawValue) {
+  if (typeof rawValue !== 'string') return '';
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed === 'null') return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Parse env.ALLOWED_ORIGIN (single origin or comma-separated list).
+ * Returns null when unrestricted ('*' or unset).
+ */
+function parseAllowedOrigins(env) {
+  const raw = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN.trim() : '';
+  if (!raw || raw === '*') {
+    return null;
+  }
+  const origins = raw
+    .split(',')
+    .map((item) => normalizeOrigin(item))
+    .filter(Boolean);
+  if (origins.length === 0) {
+    return null;
+  }
+  return {
+    list: origins,
+    set: new Set(origins),
+    primary: origins[0],
+  };
+}
+
+/**
+ * Validate incoming Origin (or Referer when Origin is omitted, e.g. <video src> / browser download)
+ * whenever ALLOWED_ORIGIN is configured.
+ */
+function checkAllowedRequestOrigin(request, env) {
+  const allowed = parseAllowedOrigins(env);
+  if (!allowed) {
+    return { ok: true, matchedOrigin: '' };
+  }
+
+  const rawOrigin = request.headers.get('origin');
+  if (rawOrigin !== null) {
+    const reqOrigin = normalizeOrigin(rawOrigin);
+    if (!reqOrigin || !allowed.set.has(reqOrigin)) {
+      return { ok: false, error: 'Origin not allowed' };
+    }
+    return { ok: true, matchedOrigin: reqOrigin };
+  }
+
+  const refererOrigin = normalizeOrigin(request.headers.get('referer'));
+  if (refererOrigin && allowed.set.has(refererOrigin)) {
+    return { ok: true, matchedOrigin: refererOrigin };
+  }
+
+  return { ok: false, error: 'Missing or disallowed Origin/Referer header' };
+}
+
+/**
  * Build mandatory CORS headers for every worker response.
  * @param {Record<string, string>|undefined} env
+ * @param {string} [requestOrigin]
  * @returns {Record<string, string>}
  */
-function buildCorsHeaders(env) {
-  const allowOrigin =
-    typeof env?.ALLOWED_ORIGIN === 'string' && env.ALLOWED_ORIGIN.trim() !== ''
-      ? env.ALLOWED_ORIGIN.trim()
-      : '*';
+function buildCorsHeaders(env, requestOrigin = '') {
+  const allowed = parseAllowedOrigins(env);
+  let allowOrigin = '*';
+  if (allowed) {
+    allowOrigin = requestOrigin && allowed.set.has(requestOrigin) ? requestOrigin : allowed.primary;
+  }
 
   const headers = {
     'Access-Control-Allow-Origin': allowOrigin,
@@ -56,8 +126,8 @@ function buildCorsHeaders(env) {
 /**
  * Return a JSON response with CORS headers applied.
  */
-function jsonResponse(payload, status, env, extraHeaders = {}, isHead = false) {
-  const headers = new Headers(buildCorsHeaders(env));
+function jsonResponse(payload, status, env, extraHeaders = {}, isHead = false, requestOrigin = '') {
+  const headers = new Headers(buildCorsHeaders(env, requestOrigin));
   headers.set('Content-Type', 'application/json; charset=utf-8');
   for (const [key, value] of Object.entries(extraHeaders)) {
     if (value !== undefined && value !== null) {
@@ -1088,10 +1158,15 @@ async function handleDownloadEndpoint(searchParams, env, isHead) {
 export default {
   async fetch(request, env, ctx) {
     void ctx;
+    const allowed = parseAllowedOrigins(env);
+    const requestOrigin = normalizeOrigin(request.headers.get('origin'));
 
     try {
       if (request.method === 'OPTIONS') {
-        const headers = new Headers(buildCorsHeaders(env));
+        if (allowed && (!requestOrigin || !allowed.set.has(requestOrigin))) {
+          return jsonResponse({ error: 'Origin not allowed' }, 403, env, {}, false, requestOrigin);
+        }
+        const headers = new Headers(buildCorsHeaders(env, requestOrigin));
         headers.set('Access-Control-Max-Age', '86400');
         return new Response(null, { status: 204, headers });
       }
@@ -1103,7 +1178,8 @@ export default {
           405,
           env,
           { Allow: 'GET, HEAD, OPTIONS' },
-          false
+          false,
+          requestOrigin
         );
       }
 
@@ -1116,29 +1192,44 @@ export default {
           200,
           env,
           {},
-          isHead
+          isHead,
+          requestOrigin
         );
       }
 
+      if (pathname.startsWith('/api/')) {
+        const originCheck = checkAllowedRequestOrigin(request, env);
+        if (!originCheck.ok) {
+          return jsonResponse({ error: originCheck.error }, 403, env, {}, isHead, requestOrigin);
+        }
+      }
+
+      let res = null;
       if (pathname === '/api/fetch') {
-        return await handleFetchEndpoint(searchParams, env, isHead);
+        res = await handleFetchEndpoint(searchParams, env, isHead);
+      } else if (pathname === '/api/probe') {
+        res = await handleProbeEndpoint(searchParams, env, isHead);
+      } else if (pathname === '/api/stream') {
+        res = await handleStreamEndpoint(request, searchParams, env, isHead);
+      } else if (pathname === '/api/download') {
+        res = await handleDownloadEndpoint(searchParams, env, isHead);
+      } else {
+        return jsonResponse(
+          { error: `Route not found: ${pathname}` },
+          404,
+          env,
+          {},
+          isHead,
+          requestOrigin
+        );
       }
 
-      if (pathname === '/api/probe') {
-        return await handleProbeEndpoint(searchParams, env, isHead);
+      if (res && allowed && requestOrigin && allowed.set.has(requestOrigin)) {
+        res.headers.set('Access-Control-Allow-Origin', requestOrigin);
       }
-
-      if (pathname === '/api/stream') {
-        return await handleStreamEndpoint(request, searchParams, env, isHead);
-      }
-
-      if (pathname === '/api/download') {
-        return await handleDownloadEndpoint(searchParams, env, isHead);
-      }
-
-      return jsonResponse({ error: `Route not found: ${pathname}` }, 404, env, {}, isHead);
+      return res;
     } catch {
-      return jsonResponse({ error: 'Internal worker error' }, 500, env, {}, false);
+      return jsonResponse({ error: 'Internal worker error' }, 500, env, {}, false, requestOrigin);
     }
   },
 };

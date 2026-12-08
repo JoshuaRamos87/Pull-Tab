@@ -2,6 +2,5 @@ name = "pull-tab-worker"
 main = "worker.js"
 compatibility_date = "2024-11-01"
 
-# Optional environment variables:
-# [vars]
-# ALLOWED_ORIGIN = "https://your-username.github.io"
+[vars]
+ALLOWED_ORIGIN = "https://joshuaramos87.github.io"

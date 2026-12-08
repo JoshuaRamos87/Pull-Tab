@@ -465,12 +465,17 @@ export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
   const staticServer = createStaticAppServer({ defaultWorkerUrl });
   const workerTestServer = await createWorkerBridgeServer({ ALLOW_LOCAL_TARGETS: 'true' });
   const workerProdServer = await createWorkerBridgeServer({});
+  const workerLockedServer = await createWorkerBridgeServer({
+    ALLOWED_ORIGIN: 'https://joshuaramos87.github.io',
+    ALLOW_LOCAL_TARGETS: 'true',
+  });
   const targetServer = createMockTargetServer(fixtureBytes);
 
-  const [appUrl, workerUrl, prodWorkerUrl, targetUrl] = await Promise.all([
+  const [appUrl, workerUrl, prodWorkerUrl, lockedWorkerUrl, targetUrl] = await Promise.all([
     listenEphemeral(staticServer),
     listenEphemeral(workerTestServer),
     listenEphemeral(workerProdServer),
+    listenEphemeral(workerLockedServer),
     listenEphemeral(targetServer),
   ]);
 
@@ -478,6 +483,7 @@ export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
     appUrl,
     workerUrl,
     prodWorkerUrl,
+    lockedWorkerUrl,
     targetUrl,
     fixturePath: FIXTURE_PATH,
     fixtureBytes,
@@ -486,6 +492,7 @@ export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
         closeServer(staticServer),
         closeServer(workerTestServer),
         closeServer(workerProdServer),
+        closeServer(workerLockedServer),
         closeServer(targetServer),
       ]);
     },

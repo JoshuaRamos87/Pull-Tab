@@ -156,9 +156,11 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     expect(clearedState.srcAttr || '').toBe('');
   });
 
-  test('expands HLS master playlist variants and filters with [data-filter="hls"]', async ({
+  test('expands HLS master playlist variants, copies ffmpeg command, and filters with [data-filter="hls"]', async ({
     page,
+    context,
   }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.goto(env.appUrl);
     await configureWorker(page, env.workerUrl);
 
@@ -173,6 +175,16 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
 
     await expect(page.locator('#results-list')).toContainText('1080p');
     await expect(page.locator('#results-list')).toContainText('480p');
+
+    const firstHlsCard = hlsCards.first();
+    await expect(firstHlsCard.locator('[data-testid="download-btn"]')).toHaveText('Save .m3u8');
+    const ffmpegBtn = firstHlsCard.locator('[data-testid="copy-ffmpeg-btn"]');
+    await expect(ffmpegBtn).toHaveText('Copy ffmpeg');
+    await ffmpegBtn.click();
+    await expect(ffmpegBtn).toHaveText('Copied');
+
+    const ffmpegCommand = await page.evaluate(() => navigator.clipboard.readText());
+    expect(ffmpegCommand).toMatch(/^ffmpeg -i 'https?:\/\/.+\.m3u8' -c copy '.+\.mp4'$/);
 
     await page.locator('#results-filter-bar [data-filter="video"]').click();
     await expect(page.locator('[data-testid="video-card"]:visible')).toHaveCount(0);
@@ -297,5 +309,53 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     await expect(page.locator('#worker-blocked-banner')).toBeHidden();
     await expect(page.locator('#tab-html')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#html-base-url-input')).toHaveValue(targetUrl);
+  });
+
+  test('enforces ALLOWED_ORIGIN on /api/* endpoints via Origin and Referer headers', async ({
+    request,
+  }) => {
+    const allowedOrigin = 'https://joshuaramos87.github.io';
+    const targetPageUrl = encodeURIComponent(`${env.targetUrl}/no-cors-page`);
+    const targetMediaUrl = encodeURIComponent(`${env.targetUrl}/media/clip-720p.webm`);
+
+    const healthRes = await request.get(`${env.lockedWorkerUrl}/health`);
+    expect(healthRes.status()).toBe(200);
+    expect(healthRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
+    expect(healthRes.headers()['vary']).toMatch(/Origin/i);
+
+    const noHeadersRes = await request.get(`${env.lockedWorkerUrl}/api/fetch?url=${targetPageUrl}`);
+    expect(noHeadersRes.status()).toBe(403);
+    expect(noHeadersRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
+
+    const evilOriginRes = await request.get(`${env.lockedWorkerUrl}/api/fetch?url=${targetPageUrl}`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(evilOriginRes.status()).toBe(403);
+    expect(evilOriginRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
+
+    const allowedOriginRes = await request.get(`${env.lockedWorkerUrl}/api/fetch?url=${targetPageUrl}`, {
+      headers: { Origin: allowedOrigin },
+    });
+    expect(allowedOriginRes.status()).toBe(200);
+    expect(allowedOriginRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
+
+    const refererStreamRes = await request.get(`${env.lockedWorkerUrl}/api/stream?url=${targetMediaUrl}`, {
+      headers: { Referer: `${allowedOrigin}/Pull-Tab/` },
+    });
+    expect(refererStreamRes.status()).toBe(200);
+    expect(refererStreamRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
+
+    const evilOptionsRes = await request.fetch(`${env.lockedWorkerUrl}/api/fetch`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(evilOptionsRes.status()).toBe(403);
+
+    const okOptionsRes = await request.fetch(`${env.lockedWorkerUrl}/api/fetch`, {
+      method: 'OPTIONS',
+      headers: { Origin: allowedOrigin },
+    });
+    expect(okOptionsRes.status()).toBe(204);
+    expect(okOptionsRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
   });
 });

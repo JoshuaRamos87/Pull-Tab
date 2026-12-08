@@ -279,7 +279,23 @@ function populateThumbBadge(box, video) {
   }
 }
 
+function escapeShellSingleArg(value) {
+  return String(value || '')
+    .replace(/[\r\n\0]/g, '')
+    .replace(/'/g, "'\\''");
+}
+
+function buildFfmpegHlsCommand(video) {
+  const streamUrl = getSafeHttpUrl(video?.url) || String(video?.url || '');
+  const rawName = String(video?.filename || video?.title || 'video').trim() || 'video';
+  const cleanedName = rawName.replace(/[\\/"\r\n\0<>|:*?]/g, '_').replace(/\.+$/, '');
+  const baseName = cleanedName.replace(/\.(m3u8|m3u)$/i, '') || 'video';
+  const outputName = /\.(mp4|mkv|ts|mov|webm)$/i.test(baseName) ? baseName : `${baseName}.mp4`;
+  return `ffmpeg -i '${escapeShellSingleArg(streamUrl)}' -c copy '${escapeShellSingleArg(outputName)}'`;
+}
+
 function createVideoCard(video, handlers) {
+  const isHls = String(video.kind || '').toLowerCase() === 'hls';
   const card = document.createElement('article');
   card.className = 'video-card';
   card.dataset.testid = 'video-card';
@@ -348,7 +364,7 @@ function createVideoCard(video, handlers) {
   downloadBtn.type = 'button';
   downloadBtn.className = 'card-btn card-btn-primary';
   downloadBtn.dataset.testid = 'download-btn';
-  downloadBtn.textContent = 'Download';
+  downloadBtn.textContent = isHls ? 'Save .m3u8' : 'Download';
   downloadBtn.addEventListener('click', () => {
     handlers.onDownload(video, { downloadBtn, progressEl });
   });
@@ -362,7 +378,21 @@ function createVideoCard(video, handlers) {
     handlers.onCopy(video.url, copyBtn);
   });
 
-  actions.append(previewBtn, downloadBtn, copyBtn);
+  if (isHls) {
+    const ffmpegBtn = document.createElement('button');
+    ffmpegBtn.type = 'button';
+    ffmpegBtn.className = 'card-btn';
+    ffmpegBtn.dataset.testid = 'copy-ffmpeg-btn';
+    ffmpegBtn.textContent = 'Copy ffmpeg';
+    ffmpegBtn.title = 'Copy ffmpeg command to download and remux this HLS stream to MP4';
+    ffmpegBtn.addEventListener('click', () => {
+      handlers.onCopyFfmpeg?.(buildFfmpegHlsCommand(video), ffmpegBtn);
+    });
+    actions.append(previewBtn, downloadBtn, ffmpegBtn, copyBtn);
+  } else {
+    actions.append(previewBtn, downloadBtn, copyBtn);
+  }
+
   card.append(thumbBox, body, actions);
 
   return card;

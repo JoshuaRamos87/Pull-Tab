@@ -157,6 +157,15 @@ function initApp() {
       } else {
         showStatus(els, 'Unable to copy link to clipboard.', 'warning');
       }
+    },
+
+    async onCopyFfmpeg(command, button) {
+      const copied = await copyTextToClipboard(command);
+      if (copied) {
+        flashButtonLabel(button, 'Copied');
+      } else {
+        showStatus(els, 'Unable to copy ffmpeg command to clipboard.', 'warning');
+      }
     }
   };
 
