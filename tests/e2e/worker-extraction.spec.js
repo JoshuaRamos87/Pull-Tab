@@ -1,0 +1,255 @@
+import fs from 'node:fs';
+import { test, expect } from '@playwright/test';
+import { startTestEnvironment } from '../helpers/test-servers.js';
+
+let env;
+
+test.beforeAll(async () => {
+  env = await startTestEnvironment();
+});
+
+test.afterAll(async () => {
+  await env?.close();
+});
+
+async function configureWorker(page, workerUrl) {
+  await page.locator('#worker-status-btn').click();
+  await expect(page.locator('#worker-modal')).toBeVisible();
+  await page.locator('#worker-url-input').fill(workerUrl);
+  await page.locator('#worker-save-btn').click();
+  await expect(page.locator('#worker-modal')).toBeHidden();
+  await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'worker');
+}
+
+test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
+  test('Worker Settings modal tests connection, saves, persists across reload, and resets', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'direct');
+    await page.locator('#worker-status-btn').click();
+    await expect(page.locator('#worker-modal')).toBeVisible();
+
+    await page.locator('#worker-url-input').fill(env.workerUrl);
+    await page.locator('#worker-test-btn').click();
+
+    await expect(page.locator('#worker-test-status')).toContainText(
+      /ok|connected|pull-tab-worker|healthy|1\.0\.0/i,
+    );
+
+    await page.locator('#worker-save-btn').click();
+    await expect(page.locator('#worker-modal')).toBeHidden();
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'worker');
+    await expect(page.locator('#worker-status-btn')).toContainText(/worker/i);
+
+    await page.reload();
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'worker');
+
+    await page.locator('#worker-status-btn').click();
+    await expect(page.locator('#worker-modal')).toBeVisible();
+    await page.locator('#worker-reset-btn').click();
+    await expect(page.locator('#worker-status-btn')).toHaveAttribute('data-mode', 'direct');
+  });
+
+  test('extracts deduplicated sources, JSON-LD metadata, and probed file sizes from /no-cors-page', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/no-cors-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('#cors-help-banner')).toBeHidden();
+    await expect(page.locator('#results-page-title')).toContainText('Multi Video Page');
+
+    const cards = page.locator('[data-testid="video-card"]');
+    await expect(cards).toHaveCount(5);
+
+    const allMetaText = await cards.locator('[data-testid="video-meta"]').allTextContents();
+    expect(allMetaText.some((m) => /\b\d+(?:\.\d+)?\s*(KB|MB|B)\b/i.test(m))).toBe(true);
+
+    const jsonLdCard = page.locator('[data-testid="video-card"]', { hasText: 'JSON-LD Feature' });
+    await expect(jsonLdCard).toHaveCount(1);
+    await expect(jsonLdCard.locator('[data-testid="video-meta"]')).toContainText('1:30');
+
+    const copiedUrls = [];
+    for (let i = 0; i < 5; i += 1) {
+      await cards.nth(i).locator('[data-testid="copy-link-btn"]').click();
+      copiedUrls.push(await page.evaluate(() => navigator.clipboard.readText()));
+    }
+
+    expect(copiedUrls.sort()).toEqual([
+      `${env.targetUrl}/media/clip-1080p.webm`,
+      `${env.targetUrl}/media/clip-480p.webm`,
+      `${env.targetUrl}/media/jsonld-clip.webm`,
+      `${env.targetUrl}/media/og-clip.webm`,
+      `${env.targetUrl}/media/script-clip.webm`,
+    ]);
+  });
+
+  test('downloads non-CORS video byte-for-byte via Worker /api/download', async ({ page }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/no-cors-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+
+    const targetCard = page
+      .locator('[data-testid="video-card"]', { hasText: 'clip-1080p.webm' })
+      .first();
+    await expect(targetCard).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      targetCard.locator('[data-testid="download-btn"]').click(),
+    ]);
+
+    expect(download.suggestedFilename()).toBe('clip-1080p.webm');
+    const downloadPath = await download.path();
+    expect(downloadPath).toBeTruthy();
+    const downloadedBytes = fs.readFileSync(downloadPath);
+    expect(downloadedBytes.equals(env.fixtureBytes)).toBe(true);
+
+    await expect(targetCard.locator('[data-testid="download-progress"]')).toBeVisible();
+    await expect(targetCard.locator('[data-testid="download-progress"]')).toContainText(/100%|complete/i);
+  });
+
+  test('plays video preview in modal via Worker /api/stream and closes cleanly', async ({ page }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/no-cors-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    const firstCard = page.locator('[data-testid="video-card"]').first();
+
+    await firstCard.locator('[data-testid="preview-btn"]').click();
+    await expect(page.locator('#preview-modal')).toBeVisible();
+
+    const videoEl = page.locator('#preview-video');
+    await expect(videoEl).toHaveAttribute('src', /\/api\/stream\?/);
+
+    await page.waitForFunction(() => {
+      const video = document.getElementById('preview-video');
+      return Boolean(video && video.readyState >= 1 && video.videoWidth > 0);
+    });
+
+    await page.locator('#preview-close-btn').click();
+    await expect(page.locator('#preview-modal')).toBeHidden();
+
+    const clearedState = await page.evaluate(() => {
+      const video = document.getElementById('preview-video');
+      return {
+        paused: video?.paused,
+        srcAttr: video?.getAttribute('src'),
+      };
+    });
+    expect(clearedState.paused).toBe(true);
+    expect(clearedState.srcAttr || '').toBe('');
+  });
+
+  test('expands HLS master playlist variants and filters with [data-filter="hls"]', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/hls-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    const hlsCards = page.locator('[data-testid="video-card"][data-video-kind="hls"]');
+    await expect(async () => {
+      expect(await hlsCards.count()).toBeGreaterThanOrEqual(2);
+    }).toPass();
+
+    await expect(page.locator('#results-list')).toContainText('1080p');
+    await expect(page.locator('#results-list')).toContainText('480p');
+
+    await page.locator('#results-filter-bar [data-filter="video"]').click();
+    await expect(page.locator('[data-testid="video-card"]:visible')).toHaveCount(0);
+
+    await page.locator('#results-filter-bar [data-filter="hls"]').click();
+    expect(await page.locator('[data-testid="video-card"]:visible').count()).toBeGreaterThanOrEqual(
+      2,
+    );
+
+    await page.locator('#results-filter-bar [data-filter="all"]').click();
+    expect(await page.locator('[data-testid="video-card"]:visible').count()).toBeGreaterThanOrEqual(
+      2,
+    );
+  });
+
+  test('extracts iframe embeds and filters with [data-filter="embed"]', async ({ page }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/embeds-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('#embeds-section')).toBeVisible();
+
+    const embedCards = page.locator('[data-testid="embed-card"]');
+    await expect(embedCards).toHaveCount(2);
+    await expect(page.locator('#embeds-list')).toContainText(/YouTube/i);
+    await expect(page.locator('#embeds-list')).toContainText(/Vimeo/i);
+
+    await page.locator('#results-filter-bar [data-filter="embed"]').click();
+    await expect(page.locator('#embeds-section')).toBeVisible();
+    await expect(embedCards).toHaveCount(2);
+
+    await page.locator('#results-filter-bar [data-filter="video"]').click();
+    await expect(page.locator('#embeds-section')).toBeHidden();
+  });
+
+  test('follows 302 redirect /redirect-to-video through worker.js', async ({ page }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/redirect-to-video`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('#results-page-title')).toContainText('Multi Video Page');
+    await expect(page.locator('[data-testid="video-card"]')).toHaveCount(5);
+  });
+
+  test('default-env worker.js blocks SSRF targets (loopback, metadata, file://)', async ({
+    request,
+  }) => {
+    const healthRes = await request.get(`${env.prodWorkerUrl}/health`);
+    expect(healthRes.status()).toBe(200);
+    expect(await healthRes.json()).toEqual({
+      ok: true,
+      service: 'pull-tab-worker',
+      version: '1.0.0',
+    });
+
+    const loopbackRes = await request.get(
+      `${env.prodWorkerUrl}/api/fetch?url=${encodeURIComponent(`${env.targetUrl}/no-cors-page`)}`,
+    );
+    expect(loopbackRes.status()).toBe(403);
+    expect(loopbackRes.headers()['access-control-allow-origin']).toBeTruthy();
+
+    const metadataRes = await request.get(
+      `${env.prodWorkerUrl}/api/fetch?url=${encodeURIComponent('http://169.254.169.254/latest/meta-data/')}`,
+    );
+    expect(metadataRes.status()).toBe(403);
+    expect(metadataRes.headers()['access-control-allow-origin']).toBeTruthy();
+
+    const fileRes = await request.get(
+      `${env.prodWorkerUrl}/api/fetch?url=${encodeURIComponent('file:///etc/passwd')}`,
+    );
+    expect(fileRes.status()).toBe(400);
+    expect(fileRes.headers()['access-control-allow-origin']).toBeTruthy();
+  });
+});

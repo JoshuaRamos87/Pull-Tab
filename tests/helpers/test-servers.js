@@ -1,0 +1,469 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { once } from 'node:events';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const FIXTURE_PATH = path.join(REPO_ROOT, 'tests', 'fixtures', 'sample.webm');
+
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.webm': 'video/webm',
+};
+
+function listenEphemeral(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      const addr = server.address();
+      resolve(`http://127.0.0.1:${addr.port}`);
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => {
+    if (!server) return resolve();
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  });
+}
+
+function createStaticAppServer() {
+  return http.createServer((req, res) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      let relPath = decodeURIComponent(reqUrl.pathname);
+      if (relPath === '/') relPath = '/index.html';
+
+      const targetPath = path.resolve(REPO_ROOT, '.' + relPath);
+      if (!targetPath.startsWith(REPO_ROOT + path.sep) && targetPath !== REPO_ROOT) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
+
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
+
+      const ext = path.extname(targetPath).toLowerCase();
+      const contentType = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+      const data = fs.readFileSync(targetPath);
+
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': String(data.length),
+        'Cache-Control': 'no-store',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(data);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(err.message);
+    }
+  });
+}
+
+async function createWorkerBridgeServer(env = {}) {
+  const workerModuleUrl = pathToFileURL(path.join(REPO_ROOT, 'worker.js')).href;
+  const workerMod = await import(workerModuleUrl);
+  const worker = workerMod.default;
+  const ctx = {
+    waitUntil() {},
+    passThroughOnException() {},
+  };
+
+  return http.createServer(async (req, res) => {
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableFinished) {
+        controller.abort();
+      }
+    });
+
+    try {
+      const host = req.headers.host || '127.0.0.1';
+      const fullUrl = new URL(req.url || '/', `http://${host}`);
+
+      const headers = new Headers();
+      for (const [key, val] of Object.entries(req.headers)) {
+        if (val === undefined) continue;
+        if (Array.isArray(val)) {
+          for (const item of val) headers.append(key, item);
+        } else {
+          headers.set(key, val);
+        }
+      }
+
+      let body;
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const chunks = [];
+        for await (const chunk of req) {
+          chunks.push(chunk);
+        }
+        if (chunks.length > 0) {
+          body = Buffer.concat(chunks);
+        }
+      }
+
+      const webReq = new Request(fullUrl.href, {
+        method: req.method || 'GET',
+        headers,
+        body,
+        signal: controller.signal,
+      });
+
+      const webRes = await worker.fetch(webReq, env, ctx);
+
+      res.statusCode = webRes.status;
+      for (const [key, value] of webRes.headers.entries()) {
+        res.setHeader(key, value);
+      }
+
+      if (req.method === 'HEAD' || !webRes.body) {
+        res.end();
+        return;
+      }
+
+      const reader = webRes.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (res.destroyed || res.writableEnded) {
+            await reader.cancel();
+            break;
+          }
+          const ok = res.write(value);
+          if (!ok) {
+            await once(res, 'drain');
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (!res.headersSent) {
+        res.writeHead(500, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(JSON.stringify({ error: err?.message || 'Worker bridge error' }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+}
+
+function createMockTargetServer(fixtureBytes) {
+  const posterSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#141619"/><rect x="20" y="20" width="280" height="140" fill="#E5482E" rx="8"/></svg>`;
+
+  const masterM3u8 = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"',
+    '1080p.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480,CODECS="avc1.4d401f,mp4a.40.2"',
+    '480p.m3u8',
+    '',
+  ].join('\n');
+
+  const variantM3u8 = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:4',
+    '#EXTINF:4.0,',
+    'segment0.ts',
+    '#EXT-X-ENDLIST',
+    '',
+  ].join('\n');
+
+  return http.createServer((req, res) => {
+    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = urlObj.pathname;
+
+    if (pathname === '/cors-page') {
+      const headers = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      };
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, headers);
+        res.end();
+        return;
+      }
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta property="og:title" content="CORS Demo Video">
+</head>
+<body>
+  <video src="/media/clip-720p.webm" controls></video>
+</body>
+</html>`;
+      res.writeHead(200, headers);
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/no-cors-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Multi Video Page</title>
+  <meta property="og:video" content="/media/og-clip.webm">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"JSON-LD Feature","contentUrl":"/media/jsonld-clip.webm","duration":"PT1M30S"}</script>
+</head>
+<body>
+  <video poster="/poster.svg" controls>
+    <source src="/media/clip-1080p.webm" type="video/webm">
+    <source src="/media/clip-480p.webm" type="video/webm">
+  </video>
+  <a href="/media/clip-1080p.webm">Download 1080p Duplicate</a>
+  <script>var u = "/media/script-clip.webm";</script>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/poster.svg') {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+      res.end(req.method === 'HEAD' ? undefined : posterSvg);
+      return;
+    }
+
+    if (pathname === '/hls-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>HLS Stream Page</title>
+</head>
+<body>
+  <video controls>
+    <source src="/media/master.m3u8" type="application/vnd.apple.mpegurl">
+  </video>
+  <a href="/media/master.m3u8">Master Playlist</a>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/media/master.m3u8') {
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl',
+        'Content-Length': String(Buffer.byteLength(masterM3u8)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : masterM3u8);
+      return;
+    }
+
+    if (pathname === '/media/1080p.m3u8' || pathname === '/media/480p.m3u8') {
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl',
+        'Content-Length': String(Buffer.byteLength(variantM3u8)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : variantM3u8);
+      return;
+    }
+
+    if (pathname === '/embeds-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Embeds Showcase</title>
+</head>
+<body>
+  <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="YouTube Embed"></iframe>
+  <iframe src="https://player.vimeo.com/video/76979871" title="Vimeo Embed"></iframe>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/empty-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Empty Page</title>
+</head>
+<body>
+  <h1>No videos on this page</h1>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/404-page') {
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : '<html><body>Not Found</body></html>');
+      return;
+    }
+
+    if (pathname === '/xss-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title><img src=x onerror="window.__xss=1">Evil</title>
+  <meta property="og:title" content='<img src=x onerror="window.__xss=1">OG Evil'>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"<img src=x onerror=window.__xss=1>JSONLD","contentUrl":"/media/clip-480p.webm"}</script>
+</head>
+<body>
+  <video src="/media/clip-720p.webm" title='<img src=x onerror="window.__xss=1">Video Title' poster="javascript:window.__xss=1"></video>
+  <a href="javascript:window.__xss=1" download="evil.mp4">Evil Download</a>
+  <iframe src="javascript:window.__xss=1" title='<svg onload="window.__xss=1">Bad Frame'></iframe>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/redirect-to-video') {
+      res.writeHead(302, {
+        Location: '/no-cors-page',
+        'Content-Type': 'text/plain; charset=utf-8',
+      });
+      res.end('Redirecting');
+      return;
+    }
+
+    if (pathname.startsWith('/media/') && pathname.endsWith('.webm')) {
+      const allowCors = pathname === '/media/clip-720p.webm' || urlObj.searchParams.get('cors') === '1';
+      const corsHeaders = allowCors
+        ? {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'Range, Content-Type',
+            'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+          }
+        : {};
+
+      if (req.method === 'OPTIONS' && allowCors) {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+      }
+
+      const total = fixtureBytes.length;
+      const rangeHeader = req.headers.range;
+
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+        if (!match || (match[1] === '' && match[2] === '')) {
+          res.writeHead(416, {
+            'Content-Range': `bytes */${total}`,
+            ...corsHeaders,
+          });
+          res.end();
+          return;
+        }
+
+        let start = match[1] === '' ? Math.max(0, total - Number(match[2])) : Number(match[1]);
+        let end = match[2] === '' || match[1] === '' ? total - 1 : Math.min(Number(match[2]), total - 1);
+
+        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+          res.writeHead(416, {
+            'Content-Range': `bytes */${total}`,
+            ...corsHeaders,
+          });
+          res.end();
+          return;
+        }
+
+        const chunk = fixtureBytes.subarray(start, end + 1);
+        res.writeHead(206, {
+          'Content-Type': 'video/webm',
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Content-Length': String(chunk.length),
+          'Accept-Ranges': 'bytes',
+          ...corsHeaders,
+        });
+        res.end(req.method === 'HEAD' ? undefined : chunk);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'video/webm',
+        'Content-Length': String(total),
+        'Accept-Ranges': 'bytes',
+        ...corsHeaders,
+      });
+      res.end(req.method === 'HEAD' ? undefined : fixtureBytes);
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+  });
+}
+
+export async function startTestEnvironment() {
+  const fixtureBytes = fs.readFileSync(FIXTURE_PATH);
+
+  const staticServer = createStaticAppServer();
+  const workerTestServer = await createWorkerBridgeServer({ ALLOW_LOCAL_TARGETS: 'true' });
+  const workerProdServer = await createWorkerBridgeServer({});
+  const targetServer = createMockTargetServer(fixtureBytes);
+
+  const [appUrl, workerUrl, prodWorkerUrl, targetUrl] = await Promise.all([
+    listenEphemeral(staticServer),
+    listenEphemeral(workerTestServer),
+    listenEphemeral(workerProdServer),
+    listenEphemeral(targetServer),
+  ]);
+
+  return {
+    appUrl,
+    workerUrl,
+    prodWorkerUrl,
+    targetUrl,
+    fixturePath: FIXTURE_PATH,
+    fixtureBytes,
+    async close() {
+      await Promise.all([
+        closeServer(staticServer),
+        closeServer(workerTestServer),
+        closeServer(workerProdServer),
+        closeServer(targetServer),
+      ]);
+    },
+  };
+}

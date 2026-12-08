@@ -1,0 +1,13 @@
+{
+  "name": "pull-tab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-bloat HTML5 video extractor and downloader",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}
