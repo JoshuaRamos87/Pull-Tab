@@ -204,12 +204,16 @@ test.describe('Static Extraction & Direct Mode', () => {
     const cmdWithoutReferer = await page.evaluate(() => navigator.clipboard.readText());
     expect(cmdWithoutReferer).toMatch(/^ffmpeg -i 'https:\/\/cdn\.example\/master\.m3u8' -c copy '.+\.mp4'$/);
 
+    const prevFfmpegBtn = await ffmpegBtn.elementHandle();
     await page.locator('#tab-html').click();
     await page.locator('#html-base-url-input').fill('https://site.example/watch/123');
     await page.locator('#extract-html-btn').click();
-    await expect(page.locator('#results-section')).toBeVisible();
+    await page.waitForFunction((el) => !el.isConnected, prevFfmpegBtn);
+    await expect(page.locator('#extract-html-btn')).toBeEnabled();
+    await expect(ffmpegBtn).toHaveText('Copy ffmpeg');
 
     await ffmpegBtn.click();
+    await expect(ffmpegBtn).toHaveText('Copied');
     const cmdWithReferer = await page.evaluate(() => navigator.clipboard.readText());
     expect(cmdWithReferer).toContain("-referer 'https://site.example/watch/123'");
     expect(cmdWithReferer).toMatch(/^ffmpeg -referer 'https:\/\/site\.example\/watch\/123' -user_agent '[^']+' -i 'https:\/\/cdn\.example\/master\.m3u8' -c copy '.+\.mp4'$/);

@@ -465,7 +465,9 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     await page.locator('#results-filter-bar [data-filter="dash"]').click();
     await expect(dashCards.first()).toBeVisible();
 
-    await dashCards.first().locator('[data-testid="copy-ffmpeg-btn"]').click();
+    const dashFfmpegBtn = dashCards.first().locator('[data-testid="copy-ffmpeg-btn"]');
+    await dashFfmpegBtn.click();
+    await expect(dashFfmpegBtn).toHaveText('Copied');
     const ffmpegCmd = await page.evaluate(() => navigator.clipboard.readText());
     expect(ffmpegCmd).toContain(`-referer '${env.targetUrl}/dash-page'`);
     expect(ffmpegCmd).toContain(`-i '${env.targetUrl}/media/manifest.mpd'`);
@@ -538,6 +540,7 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
 
     const copyYtdlpBtn = card.locator('[data-testid="copy-ytdlp-btn"]');
     await copyYtdlpBtn.click();
+    await expect(copyYtdlpBtn).toHaveText('Copied');
     const ytdlpCmd = await page.evaluate(() => navigator.clipboard.readText());
     expect(ytdlpCmd).toContain(`--referer '${env.targetUrl}/ip-locked-page'`);
     expect(ytdlpCmd).toContain(`${env.targetUrl}/media/ip-locked.webm`);
