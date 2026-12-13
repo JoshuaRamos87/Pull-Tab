@@ -184,7 +184,8 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     await expect(ffmpegBtn).toHaveText('Copied');
 
     const ffmpegCommand = await page.evaluate(() => navigator.clipboard.readText());
-    expect(ffmpegCommand).toMatch(/^ffmpeg -i 'https?:\/\/.+\.m3u8' -c copy '.+\.mp4'$/);
+    expect(ffmpegCommand).toContain(`-referer '${env.targetUrl}/hls-page'`);
+    expect(ffmpegCommand).toMatch(/^ffmpeg -referer '[^']+' -user_agent '[^']+' -i 'https?:\/\/.+\.m3u8' -c copy '.+\.mp4'$/);
 
     await page.locator('#results-filter-bar [data-filter="video"]').click();
     await expect(page.locator('[data-testid="video-card"]:visible')).toHaveCount(0);
@@ -357,5 +358,84 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     });
     expect(okOptionsRes.status()).toBe(204);
     expect(okOptionsRes.headers()['access-control-allow-origin']).toBe(allowedOrigin);
+  });
+
+  test('forwards Referer and cross-origin Origin on /api/fetch for hotlink-protected HLS playlists and blocks SSRF referers', async ({
+    page,
+    request,
+  }) => {
+    const ssrfRefererRes = await request.get(
+      `${env.prodWorkerUrl}/api/fetch?url=${encodeURIComponent('https://example.com/')}&referer=${encodeURIComponent('http://127.0.0.1:1234/')}`,
+    );
+    expect(ssrfRefererRes.status()).toBe(403);
+
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/hotlink-hls-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    const hlsCards = page.locator('[data-testid="video-card"][data-video-kind="hls"]');
+    await expect(async () => {
+      expect(await hlsCards.count()).toBeGreaterThanOrEqual(2);
+    }).toPass();
+
+    await expect(page.locator('#results-list')).toContainText('720p');
+    await expect(page.locator('#results-list')).toContainText('480p');
+  });
+
+  test('scans third-party iframe embeds with parent Referer via Scan Embed button', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/scan-embed-page`);
+    await page.locator('#extract-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('[data-testid="embed-card"]')).toHaveCount(1);
+    const scanBtn = page.locator('[data-testid="scan-embed-btn"]');
+    await expect(scanBtn).toBeVisible();
+
+    await scanBtn.click();
+
+    await expect(page.locator('#url-input')).toHaveValue(`${env.cdnUrl}/embed/player`);
+    await expect(page.locator('#results-page-title')).toContainText('Embedded Player');
+    await expect(page.locator('[data-testid="video-card"]')).toHaveCount(1);
+    await expect(page.locator('#results-list')).toContainText('/embed/clip.webm');
+    await expect(page.locator('[data-testid="video-meta"]').first()).toContainText('KB');
+  });
+
+  test('asynchronously expands hotlink-protected HLS variants from Paste HTML Source using Base URL as Referer', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#tab-html').click();
+    await page.locator('#html-base-url-input').fill(`${env.targetUrl}/hotlink-hls-page`);
+    await page.locator('#html-source-input').fill(`<!DOCTYPE html>
+<html>
+  <head><title>Pasted Hotlink HLS</title></head>
+  <body>
+    <video controls>
+      <source src="${env.cdnUrl}/hotlink/master.m3u8" type="application/vnd.apple.mpegurl">
+    </video>
+  </body>
+</html>`);
+
+    await page.locator('#extract-html-btn').click();
+
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('#results-page-title')).toContainText('Pasted Hotlink HLS');
+    const hlsCards = page.locator('[data-testid="video-card"][data-video-kind="hls"]');
+    await expect(async () => {
+      expect(await hlsCards.count()).toBeGreaterThanOrEqual(2);
+    }).toPass();
+
+    await expect(page.locator('#results-list')).toContainText('720p');
+    await expect(page.locator('#results-list')).toContainText('480p');
   });
 });

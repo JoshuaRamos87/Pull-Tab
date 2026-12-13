@@ -169,6 +169,20 @@ function initApp() {
       } else {
         showStatus(els, 'Unable to copy ffmpeg command to clipboard.', 'warning');
       }
+    },
+
+    async onScanEmbed(embed) {
+      const embedUrl = normalizeHttpUrl(embed?.url || '');
+      if (!embedUrl) {
+        showStatus(els, 'Cannot scan an invalid embed URL.', 'error');
+        return;
+      }
+      setActiveTab(els, 'url');
+      els.urlInput.value = embedUrl;
+      await runUrlExtraction(embedUrl, {
+        referer: state.currentPageUrl,
+        isEmbedScan: true,
+      });
     }
   };
 
@@ -187,7 +201,7 @@ function initApp() {
     });
   }
 
-  async function runUrlExtraction(rawUrl) {
+  async function runUrlExtraction(rawUrl, { referer = '', isEmbedScan = false } = {}) {
     if (state.isExtracting) return;
     const trimmed = String(rawUrl || '').trim();
 
@@ -195,10 +209,11 @@ function initApp() {
     hideCorsHelp(els);
     hideWorkerBlockedHelp(els);
     setLoading(els, true, 'url');
-    showStatus(els, 'Scanning target for media streams…', 'info');
+    showStatus(els, isEmbedScan ? 'Scanning embed with parent Referer…' : 'Scanning target for media streams…', 'info');
 
     try {
       const result = await client.analyzeUrl(trimmed, {
+        referer,
         onStatus(msg) {
           if (msg) showStatus(els, msg, 'info');
         }
@@ -232,6 +247,12 @@ function initApp() {
           els,
           'Target site appears to have blocked the Worker fetch. Try Paste HTML Source instead.',
           'warning'
+        );
+      } else if (isEmbedScan) {
+        showStatus(
+          els,
+          'Embed loaded, but no streams were found. Try opening the embed directly and running the 1-Tap Bookmarklet.',
+          'info'
         );
       } else {
         showStatus(els, 'Page loaded, but no HTML5 videos, HLS playlists, or embeds were found.', 'info');
@@ -324,7 +345,7 @@ function initApp() {
   });
 
   // Extract HTML Form
-  els.htmlForm.addEventListener('submit', (event) => {
+  els.htmlForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (state.isExtracting) return;
 
@@ -348,12 +369,18 @@ function initApp() {
       safeBaseUrl = normalized;
     }
 
+    state.isExtracting = true;
     hideCorsHelp(els);
     hideWorkerBlockedHelp(els);
     setLoading(els, true, 'html');
 
     try {
-      const result = client.analyzeHtmlSource(htmlSource, safeBaseUrl);
+      const baseResult = client.analyzeHtmlSource(htmlSource, safeBaseUrl);
+      const result = await client.enrichExtractedResult(baseResult, {
+        onStatus(msg) {
+          if (msg) showStatus(els, msg, 'info');
+        }
+      });
       state.currentPageUrl = result.pageUrl || safeBaseUrl || '';
       renderResults(els, result, cardHandlers);
 
@@ -367,6 +394,7 @@ function initApp() {
     } catch (err) {
       showStatus(els, err?.message || 'Unable to parse HTML source.', 'error');
     } finally {
+      state.isExtracting = false;
       setLoading(els, false, 'html');
     }
   });
@@ -623,7 +651,7 @@ function initApp() {
     }
   });
 
-  function ingestBookmarkletHtml(html, pageUrl) {
+  async function ingestBookmarkletHtml(html, pageUrl) {
     const safeUrl = normalizeHttpUrl(pageUrl);
     if (!safeUrl || typeof html !== 'string' || !html.trim() || html.length > MAX_BOOKMARKLET_HTML_BYTES) {
       showStatus(els, 'Bookmarklet payload was empty or invalid. Try Paste HTML Source instead.', 'warning');
@@ -636,7 +664,12 @@ function initApp() {
     els.urlInput.value = safeUrl;
 
     try {
-      const result = client.analyzeHtmlSource(html, safeUrl);
+      const baseResult = client.analyzeHtmlSource(html, safeUrl);
+      const result = await client.enrichExtractedResult(baseResult, {
+        onStatus(msg) {
+          if (msg) showStatus(els, msg, 'info');
+        }
+      });
       const resolvedPageUrl = result.pageUrl || safeUrl;
       state.currentPageUrl = resolvedPageUrl;
 

@@ -439,9 +439,21 @@ async function fetchWithValidatedRedirects(
 
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const hopHeaders = { ...headers };
+      const refHeader = hopHeaders['Referer'] || hopHeaders['referer'];
+      if (refHeader) {
+        const refOrigin = normalizeOrigin(refHeader);
+        const hopOrigin = normalizeOrigin(currentUrl);
+        if (refOrigin && hopOrigin && refOrigin !== hopOrigin) {
+          hopHeaders['Origin'] = refOrigin;
+        } else {
+          delete hopHeaders['Origin'];
+        }
+      }
+
       response = await fetch(currentUrl, {
         method,
-        headers,
+        headers: hopHeaders,
         redirect: 'manual',
         signal: controller.signal,
       });
@@ -521,7 +533,7 @@ function isMediaResponse(finalUrl, contentTypeHeader) {
   }
   if (mime === 'application/octet-stream' || mime === 'binary/octet-stream') {
     try {
-      const pathname = new URL(finalUrl).pathname.toLowerCase();
+      const pathname = new URL(finalUrl).pathname.replace(/\/+$/, '').toLowerCase();
       for (const ext of MEDIA_OCTET_EXTENSIONS) {
         if (pathname.endsWith(ext)) {
           return true;
@@ -760,7 +772,7 @@ function deriveFilenameFromUrl(urlString) {
 /**
  * Build clean browser-like headers for upstream fetches.
  */
-function buildUpstreamHeaders({ accept, referer, range } = {}) {
+function buildUpstreamHeaders({ accept, referer, range, targetUrl } = {}) {
   const headers = {
     'User-Agent': BROWSER_USER_AGENT,
     Accept: accept || '*/*',
@@ -768,6 +780,11 @@ function buildUpstreamHeaders({ accept, referer, range } = {}) {
   };
   if (referer) {
     headers['Referer'] = referer;
+    const refOrigin = normalizeOrigin(referer);
+    const targetOrigin = targetUrl ? normalizeOrigin(targetUrl) : '';
+    if (refOrigin && targetOrigin && refOrigin !== targetOrigin) {
+      headers['Origin'] = refOrigin;
+    }
   }
   if (range) {
     headers['Range'] = range;
@@ -776,20 +793,22 @@ function buildUpstreamHeaders({ accept, referer, range } = {}) {
 }
 
 /**
- * Handle GET /api/fetch?url=<encodedUrl>
+ * Handle GET /api/fetch?url=<encodedUrl>&referer=<optional>
  */
 async function handleFetchEndpoint(searchParams, env, isHead) {
-  const urlValidation = validateTargetUrl(searchParams.get('url'), env, 'url');
-  if (!urlValidation.ok) {
-    return jsonResponse({ error: urlValidation.error }, urlValidation.status, env, {}, isHead);
+  const validated = validateUrlAndReferer(searchParams, env);
+  if (!validated.ok) {
+    return jsonResponse({ error: validated.error }, validated.status, env, {}, isHead);
   }
 
   const result = await fetchWithValidatedRedirects(
-    urlValidation.url,
+    validated.url,
     {
       method: 'GET',
       headers: buildUpstreamHeaders({
         accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,video/*;q=0.8,*/*;q=0.7',
+        referer: validated.referer,
+        targetUrl: validated.url,
       }),
     },
     env
@@ -921,7 +940,11 @@ async function handleProbeEndpoint(searchParams, env, isHead) {
     return jsonResponse({ error: validated.error }, validated.status, env, {}, isHead);
   }
 
-  const baseHeaders = buildUpstreamHeaders({ accept: '*/*', referer: validated.referer });
+  const baseHeaders = buildUpstreamHeaders({
+    accept: '*/*',
+    referer: validated.referer,
+    targetUrl: validated.url,
+  });
 
   let result = await fetchWithValidatedRedirects(
     validated.url,
@@ -945,6 +968,7 @@ async function handleProbeEndpoint(searchParams, env, isHead) {
           accept: '*/*',
           referer: validated.referer,
           range: 'bytes=0-0',
+          targetUrl: result.finalUrl,
         }),
       },
       env
@@ -1015,6 +1039,7 @@ async function handleStreamEndpoint(request, searchParams, env, isHead) {
         accept: '*/*',
         referer: validated.referer,
         range: incomingRange || undefined,
+        targetUrl: validated.url,
       }),
     },
     env
@@ -1097,6 +1122,7 @@ async function handleDownloadEndpoint(searchParams, env, isHead) {
       headers: buildUpstreamHeaders({
         accept: '*/*',
         referer: validated.referer,
+        targetUrl: validated.url,
       }),
     },
     env

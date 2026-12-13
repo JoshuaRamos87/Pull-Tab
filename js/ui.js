@@ -287,16 +287,23 @@ function escapeShellSingleArg(value) {
     .replace(/'/g, "'\\''");
 }
 
-function buildFfmpegHlsCommand(video) {
+const FFMPEG_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function buildFfmpegHlsCommand(video, referer = '') {
   const streamUrl = getSafeHttpUrl(video?.url) || String(video?.url || '');
   const rawName = String(video?.filename || video?.title || 'video').trim() || 'video';
   const cleanedName = rawName.replace(/[\\/"\r\n\0<>|:*?]/g, '_').replace(/\.+$/, '');
   const baseName = cleanedName.replace(/\.(m3u8|m3u)$/i, '') || 'video';
   const outputName = /\.(mp4|mkv|ts|mov|webm)$/i.test(baseName) ? baseName : `${baseName}.mp4`;
+  const safeReferer = getSafeHttpUrl(referer);
+  if (safeReferer) {
+    return `ffmpeg -referer '${escapeShellSingleArg(safeReferer)}' -user_agent '${escapeShellSingleArg(FFMPEG_USER_AGENT)}' -i '${escapeShellSingleArg(streamUrl)}' -c copy '${escapeShellSingleArg(outputName)}'`;
+  }
   return `ffmpeg -i '${escapeShellSingleArg(streamUrl)}' -c copy '${escapeShellSingleArg(outputName)}'`;
 }
 
-function createVideoCard(video, handlers) {
+function createVideoCard(video, handlers, pageReferer = '') {
   const isHls = String(video.kind || '').toLowerCase() === 'hls';
   const card = document.createElement('article');
   card.className = 'video-card';
@@ -388,7 +395,7 @@ function createVideoCard(video, handlers) {
     ffmpegBtn.textContent = 'Copy ffmpeg';
     ffmpegBtn.title = 'Copy ffmpeg command to download and remux this HLS stream to MP4';
     ffmpegBtn.addEventListener('click', () => {
-      handlers.onCopyFfmpeg?.(buildFfmpegHlsCommand(video), ffmpegBtn);
+      handlers.onCopyFfmpeg?.(buildFfmpegHlsCommand(video, pageReferer), ffmpegBtn);
     });
     actions.append(previewBtn, downloadBtn, ffmpegBtn, copyBtn);
   } else {
@@ -430,6 +437,17 @@ function createEmbedCard(embed, handlers) {
 
   const safeEmbedUrl = getSafeHttpUrl(embed.url);
   if (safeEmbedUrl) {
+    const scanBtn = document.createElement('button');
+    scanBtn.type = 'button';
+    scanBtn.className = 'card-btn card-btn-primary';
+    scanBtn.dataset.testid = 'scan-embed-btn';
+    scanBtn.textContent = 'Scan Embed';
+    scanBtn.title = 'Scan this embedded player page using the parent page Referer';
+    scanBtn.addEventListener('click', () => {
+      handlers.onScanEmbed?.(embed, scanBtn);
+    });
+    actions.appendChild(scanBtn);
+
     const openLink = document.createElement('a');
     openLink.className = 'card-btn embed-link-btn';
     openLink.setAttribute('href', safeEmbedUrl);
@@ -455,6 +473,7 @@ function createEmbedCard(embed, handlers) {
 export function renderResults(els, result, handlers) {
   const videos = Array.isArray(result?.videos) ? result.videos : [];
   const embeds = Array.isArray(result?.embeds) ? result.embeds : [];
+  const pageReferer = getSafeHttpUrl(result?.pageUrl || '') || '';
 
   if (els.capabilitiesStrip) {
     els.capabilitiesStrip.hidden = true;
@@ -475,7 +494,7 @@ export function renderResults(els, result, handlers) {
 
   els.resultsList.replaceChildren();
   for (const video of videos) {
-    els.resultsList.appendChild(createVideoCard(video, handlers));
+    els.resultsList.appendChild(createVideoCard(video, handlers, pageReferer));
   }
 
   els.embedsList.replaceChildren();

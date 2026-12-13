@@ -139,7 +139,7 @@ export function isDirectMediaUrl(urlString) {
     return empty;
   }
 
-  const pathname = parsed.pathname || '';
+  const pathname = (parsed.pathname || '').replace(/\/+$/, '');
   const lastSegment = pathname.split('/').pop() || '';
   const extMatch = lastSegment.match(/\.([a-zA-Z0-9]+)$/);
   if (!extMatch) return empty;
@@ -614,6 +614,41 @@ function unescapeScriptText(rawText) {
     .replace(/\\u003[fF]/g, '?');
 }
 
+const CONFIG_URL_KEY_REGEX = /^(src|file|url|hls|mp4|stream|video_?url|contentUrl|source|default)$/i;
+
+function collectConfigMediaEntries(node, visited = new Set(), depth = 0, out = []) {
+  if (!node || typeof node !== 'object' || depth > 8) return out;
+  if (visited.has(node)) return out;
+  visited.add(node);
+
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectConfigMediaEntries(item, visited, depth + 1, out);
+    }
+    return out;
+  }
+
+  const mimeType = typeof node.type === 'string'
+    ? node.type
+    : (typeof node.mimeType === 'string' ? node.mimeType : (typeof node.mime === 'string' ? node.mime : ''));
+  const label = typeof node.label === 'string'
+    ? node.label
+    : (typeof node.quality === 'string'
+      ? node.quality
+      : (typeof node.res === 'string' || typeof node.res === 'number' ? String(node.res) : ''));
+  const title = typeof node.title === 'string' ? node.title.trim() : '';
+
+  for (const [key, val] of Object.entries(node)) {
+    if (typeof val === 'string' && CONFIG_URL_KEY_REGEX.test(key)) {
+      out.push({ url: val, mimeType, label, title });
+    } else if (val && typeof val === 'object') {
+      collectConfigMediaEntries(val, visited, depth + 1, out);
+    }
+  }
+
+  return out;
+}
+
 /**
  * Extract downloadable HTML5/HLS videos and iframe embeds from an HTML document string.
  */
@@ -863,6 +898,76 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
     }
   }
 
+  // JSON-encoded player data-* attributes (Video.js, JW Player, Plyr, etc.)
+  const configAttrNames = [
+    'data-setup',
+    'data-config',
+    'data-sources',
+    'data-playlist',
+    'data-video',
+    'data-jwplayer',
+    'data-player-config',
+  ];
+  for (const el of doc.querySelectorAll(configAttrNames.map((a) => `[${a}]`).join(','))) {
+    const elTitle = (el.getAttribute('title') || el.getAttribute('aria-label') || el.getAttribute('data-title') || '').trim();
+    const elPoster = normalizeHttpUrl(el.getAttribute('poster') || el.getAttribute('data-poster'), effectiveBaseUrl) || '';
+
+    for (const attr of configAttrNames) {
+      const rawVal = el.getAttribute(attr);
+      if (!rawVal || !rawVal.trim()) continue;
+      const trimmedVal = rawVal.trim();
+
+      const entries = [];
+      if (trimmedVal.startsWith('{') || trimmedVal.startsWith('[')) {
+        try {
+          const parsedConfig = JSON.parse(trimmedVal);
+          collectConfigMediaEntries(parsedConfig, new Set(), 0, entries);
+        } catch {
+          // Non-strict JSON; regex fallback below handles it
+        }
+      }
+
+      const unescapedAttr = unescapeScriptText(rawVal);
+      const qAttrRegex = /(?:["'`])([^"'`\s<>]{1,2000})(?:["'`])/g;
+      let qm;
+      while ((qm = qAttrRegex.exec(unescapedAttr)) !== null) {
+        const token = qm[1];
+        if (!/\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#]|$)/i.test(token)) continue;
+        const schemeCheck = token.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+        if (schemeCheck && !/^https?$/i.test(schemeCheck[1])) continue;
+        entries.push({ url: token, mimeType: '', label: '', title: '' });
+      }
+      const absAttrRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
+      let am;
+      while ((am = absAttrRegex.exec(unescapedAttr)) !== null) {
+        entries.push({ url: am[0], mimeType: '', label: '', title: '' });
+      }
+
+      for (const entry of entries) {
+        const resolved = normalizeHttpUrl(entry.url, effectiveBaseUrl);
+        if (!resolved) continue;
+        const mediaInfo = isDirectMediaUrl(resolved);
+        const cleanedMime = cleanMimeType(entry.mimeType);
+        const isVideoMime = cleanedMime.startsWith('video/') || cleanedMime.includes('mpegurl');
+        if (!mediaInfo.isMedia && !isVideoMime) continue;
+
+        const explicitQuality = inferQuality(null, null, resolved, entry.label);
+        const finalTitle = entry.title || elTitle;
+        videoCandidates.push(buildVideoItem({
+          url: resolved,
+          title: finalTitle,
+          format: mediaInfo.format || '',
+          mimeType: entry.mimeType || '',
+          kind: mediaInfo.kind === 'hls' || cleanedMime.includes('mpegurl') ? 'hls' : 'video',
+          quality: explicitQuality,
+          thumbnail: elPoster,
+          sourceTag: 'attribute',
+          _hasExplicitTitle: Boolean(finalTitle),
+        }));
+      }
+    }
+  }
+
   // 2. OpenGraph videos
   for (const og of ogVideos) {
     const cleanedMime = cleanMimeType(og.mimeType);
@@ -1025,12 +1130,12 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
 
     const unescaped = unescapeScriptText(rawScript);
 
-    // Match quoted strings containing media extensions (handles relative & absolute URLs)
+    // Match quoted strings containing media extensions (handles relative, absolute, and trailing-slash URLs)
     const quotedRegex = /(?:["'`])([^"'`\s<>]{1,2000})(?:["'`])/g;
     let qMatch;
     while ((qMatch = quotedRegex.exec(unescaped)) !== null) {
       const token = qMatch[1];
-      if (!/\.(?:mp4|webm|m3u8|mov|ogv|m4v)(?:[?#]|$)/i.test(token)) continue;
+      if (!/\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#]|$)/i.test(token)) continue;
       const schemeCheck = token.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
       if (schemeCheck && !/^https?$/i.test(schemeCheck[1])) continue;
 
@@ -1047,8 +1152,8 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
       }));
     }
 
-    // Match unquoted absolute http/https media URLs
-    const absRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mov|ogv|m4v)(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
+    // Match unquoted absolute http/https media URLs (including trailing-slash URLs)
+    const absRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
     let aMatch;
     while ((aMatch = absRegex.exec(unescaped)) !== null) {
       const resolved = normalizeHttpUrl(aMatch[0], effectiveBaseUrl);

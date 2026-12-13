@@ -173,4 +173,45 @@ test.describe('Static Extraction & Direct Mode', () => {
       `${env.targetUrl}/media/clip-720p.webm`,
     ]);
   });
+
+  test('Paste HTML extracts trailing-slash URLs and JSON data-setup configs, and Copy ffmpeg adapts headers to Base URL', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(env.appUrl);
+
+    await page.locator('#tab-html').click();
+    await page.locator('#html-source-input').fill(`<!DOCTYPE html>
+<html>
+  <head><title>Player Config Demo</title></head>
+  <body>
+    <video data-setup='{"sources":[{"src":"https://cdn.example/clip-1080p.mp4/?token=1","type":"video/mp4","label":"1080p"}]}'></video>
+    <video>
+      <source src="https://cdn.example/master.m3u8" type="application/vnd.apple.mpegurl">
+    </video>
+  </body>
+</html>`);
+
+    await page.locator('#extract-html-btn').click();
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('[data-testid="video-card"]')).toHaveCount(2);
+    await expect(page.locator('#results-list')).toContainText('https://cdn.example/clip-1080p.mp4/?token=1');
+
+    const ffmpegBtn = page.locator('[data-testid="copy-ffmpeg-btn"]').first();
+    await ffmpegBtn.click();
+    await expect(ffmpegBtn).toHaveText('Copied');
+    const cmdWithoutReferer = await page.evaluate(() => navigator.clipboard.readText());
+    expect(cmdWithoutReferer).toMatch(/^ffmpeg -i 'https:\/\/cdn\.example\/master\.m3u8' -c copy '.+\.mp4'$/);
+
+    await page.locator('#tab-html').click();
+    await page.locator('#html-base-url-input').fill('https://site.example/watch/123');
+    await page.locator('#extract-html-btn').click();
+    await expect(page.locator('#results-section')).toBeVisible();
+
+    await ffmpegBtn.click();
+    const cmdWithReferer = await page.evaluate(() => navigator.clipboard.readText());
+    expect(cmdWithReferer).toContain("-referer 'https://site.example/watch/123'");
+    expect(cmdWithReferer).toMatch(/^ffmpeg -referer 'https:\/\/site\.example\/watch\/123' -user_agent '[^']+' -i 'https:\/\/cdn\.example\/master\.m3u8' -c copy '.+\.mp4'$/);
+  });
 });

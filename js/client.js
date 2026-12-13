@@ -175,9 +175,14 @@ export class PullTabClient {
     };
   }
 
-  async _fetchTextManifest(manifestUrl) {
+  async _fetchTextManifest(manifestUrl, referer = '') {
     if (this.hasWorker()) {
-      const apiUrl = `${this.workerUrl}/api/fetch?${new URLSearchParams({ url: manifestUrl }).toString()}`;
+      const params = new URLSearchParams({ url: manifestUrl });
+      const safeReferer = normalizeHttpUrl(referer);
+      if (safeReferer) {
+        params.set('referer', safeReferer);
+      }
+      const apiUrl = `${this.workerUrl}/api/fetch?${params.toString()}`;
       const res = await fetchWithTimeout(apiUrl, { method: 'GET' }, 10000);
       if (!res.ok) return null;
       const data = await res.json();
@@ -193,7 +198,7 @@ export class PullTabClient {
     return { text, finalUrl: res.url || manifestUrl };
   }
 
-  async _expandHlsItems(videos) {
+  async _expandHlsItems(videos, referer = '') {
     const hlsItems = videos.filter((v) => v.kind === 'hls').slice(0, MAX_HLS_EXPANSIONS);
     if (hlsItems.length === 0) return videos;
 
@@ -201,7 +206,7 @@ export class PullTabClient {
     await Promise.allSettled(
       hlsItems.map(async (item) => {
         try {
-          const fetched = await this._fetchTextManifest(item.url);
+          const fetched = await this._fetchTextManifest(item.url, referer);
           if (!fetched || !fetched.text) return;
           const variants = parseHlsMasterPlaylist(fetched.text, fetched.finalUrl);
           if (variants.length > 0) {
@@ -232,6 +237,36 @@ export class PullTabClient {
     }
 
     return sortVideoItems(dedupeVideoItems(expandedList));
+  }
+
+  async enrichExtractedResult(result, { onStatus } = {}) {
+    if (!result || !Array.isArray(result.videos) || result.videos.length === 0) {
+      return result;
+    }
+
+    const notify = (msg) => {
+      if (typeof onStatus === 'function' && msg) {
+        onStatus(msg);
+      }
+    };
+
+    const referer = normalizeHttpUrl(result.pageUrl || '') || '';
+    let videos = result.videos;
+
+    if (videos.some((v) => v.kind === 'hls')) {
+      notify('Expanding HLS variants...');
+      videos = await this._expandHlsItems(videos, referer);
+    }
+
+    if (this.hasWorker() && videos.some((v) => v.kind === 'video')) {
+      notify('Probing video file sizes...');
+      await this._probeDirectVideos(videos, referer);
+    }
+
+    return {
+      ...result,
+      videos: sortVideoItems(videos),
+    };
   }
 
   async _probeDirectVideos(videos, referer) {
@@ -271,7 +306,7 @@ export class PullTabClient {
     return videos;
   }
 
-  async analyzeUrl(rawUrl, { onStatus } = {}) {
+  async analyzeUrl(rawUrl, { onStatus, referer = '' } = {}) {
     const notify = (msg) => {
       if (typeof onStatus === 'function') {
         onStatus(msg);
@@ -286,6 +321,7 @@ export class PullTabClient {
       );
     }
 
+    const safeReferer = normalizeHttpUrl(referer) || '';
     const mode = this.hasWorker() ? 'worker' : 'direct';
     const directMedia = isDirectMediaUrl(url);
 
@@ -294,7 +330,7 @@ export class PullTabClient {
       if (directMedia.kind === 'hls') {
         notify('Checking HLS master playlist...');
         try {
-          const fetched = await this._fetchTextManifest(url);
+          const fetched = await this._fetchTextManifest(url, safeReferer);
           if (fetched?.text) {
             const variants = parseHlsMasterPlaylist(fetched.text, fetched.finalUrl);
             if (variants.length > 0) {
@@ -337,7 +373,7 @@ export class PullTabClient {
       const videos = [directItem];
       if (this.hasWorker()) {
         notify('Probing media metadata...');
-        await this._probeDirectVideos(videos, url);
+        await this._probeDirectVideos(videos, safeReferer || url);
       }
       return {
         mode,
@@ -354,7 +390,11 @@ export class PullTabClient {
       notify('Fetching target via Worker...');
       let res;
       try {
-        const fetchEndpoint = `${this.workerUrl}/api/fetch?${new URLSearchParams({ url }).toString()}`;
+        const fetchParams = new URLSearchParams({ url });
+        if (safeReferer) {
+          fetchParams.set('referer', safeReferer);
+        }
+        const fetchEndpoint = `${this.workerUrl}/api/fetch?${fetchParams.toString()}`;
         res = await fetchWithTimeout(fetchEndpoint, { method: 'GET' }, 20000);
       } catch (err) {
         throw createClientError(
@@ -440,7 +480,7 @@ export class PullTabClient {
 
       if (videos.some((v) => v.kind === 'hls')) {
         notify('Expanding HLS variants...');
-        videos = await this._expandHlsItems(videos);
+        videos = await this._expandHlsItems(videos, finalUrl);
       }
 
       if (videos.some((v) => v.kind === 'video')) {
@@ -548,7 +588,7 @@ export class PullTabClient {
     const extracted = extractVideosFromHtml(bodyText, finalUrl);
     let videos = extracted.videos;
     if (videos.some((v) => v.kind === 'hls')) {
-      videos = await this._expandHlsItems(videos);
+      videos = await this._expandHlsItems(videos, finalUrl);
     }
 
     return {

@@ -328,4 +328,109 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
     await expect(sameTabPage.locator('[data-testid="video-card"]')).toHaveCount(5);
     expect(sameTabDialogs).toEqual([]);
   });
+
+  test('recovers MSE/blob fetch streams via Resource Timing and open Shadow DOM videos in both postMessage and same-tab fallback', async ({
+    page,
+    context,
+  }) => {
+    await page.goto(env.appUrl);
+    await page.locator('#footer-bookmarklet-btn').click();
+    const bookmarkletCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const scriptBody = bookmarkletCode.slice('javascript:'.length);
+
+    // 1) Normal postMessage path
+    const targetPage = await context.newPage();
+    await targetPage.goto(`${env.targetUrl}/mse-blob-page`);
+    await targetPage.waitForFunction(() => Boolean(window.__mseReady));
+
+    const [popup] = await Promise.all([
+      context.waitForEvent('page'),
+      targetPage.evaluate((code) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Run';
+        btn.addEventListener('click', () => {
+          new Function(code)();
+        });
+        document.body.appendChild(btn);
+        btn.click();
+      }, scriptBody),
+    ]);
+
+    await popup.waitForLoadState('domcontentloaded');
+    await expect(popup.locator('#results-section')).toBeVisible();
+    await expect(popup.locator('#results-page-title')).toContainText('MSE Blob Player');
+    await expect(popup.locator('[data-testid="video-card"]')).toHaveCount(2);
+    await expect(popup.locator('#results-list')).toContainText('/media/master.m3u8');
+    await expect(popup.locator('#results-list')).toContainText('/media/clip-720p.webm');
+
+    // 2) Brave Shields / popup-blocked same-tab fallback path
+    const blockedPage = await context.newPage();
+    await blockedPage.goto(`${env.targetUrl}/mse-blob-page`);
+    await blockedPage.waitForFunction(() => Boolean(window.__mseReady));
+
+    await Promise.all([
+      blockedPage.waitForURL((url) => url.href.startsWith(env.appUrl)),
+      blockedPage.evaluate((code) => {
+        window.open = () => null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Run';
+        btn.addEventListener('click', () => {
+          new Function(code)();
+        });
+        document.body.appendChild(btn);
+        btn.click();
+      }, scriptBody),
+    ]);
+
+    await expect(blockedPage.locator('#results-section')).toBeVisible();
+    await expect(blockedPage.locator('#results-page-title')).toContainText('MSE Blob Player');
+    await expect(blockedPage.locator('[data-testid="video-card"]')).toHaveCount(2);
+    await expect(blockedPage.locator('#results-list')).toContainText('/media/master.m3u8');
+    await expect(blockedPage.locator('#results-list')).toContainText('/media/clip-720p.webm');
+  });
+
+  test('extracts trailing-slash MP4 URLs, Video.js data-setup configs, and allow-attribute iframe embeds via bookmarklet', async ({
+    page,
+    context,
+  }) => {
+    await page.goto(env.appUrl);
+    await page.locator('#footer-bookmarklet-btn').click();
+    const bookmarkletCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const scriptBody = bookmarkletCode.slice('javascript:'.length);
+
+    const targetPage = await context.newPage();
+    const dialogs = [];
+    targetPage.on('dialog', async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await targetPage.goto(`${env.targetUrl}/tricky-html-page`);
+    await Promise.all([
+      targetPage.waitForURL((url) => url.href.startsWith(env.appUrl)),
+      targetPage.evaluate((code) => {
+        window.open = () => null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Run';
+        btn.addEventListener('click', () => {
+          new Function(code)();
+        });
+        document.body.appendChild(btn);
+        btn.click();
+      }, scriptBody),
+    ]);
+
+    await expect(targetPage.locator('#results-section')).toBeVisible();
+    await expect(targetPage.locator('#results-page-title')).toContainText('Tricky Formats Page');
+    await expect(targetPage.locator('[data-testid="video-card"]')).toHaveCount(3);
+    await expect(targetPage.locator('#results-list')).toContainText('/media/clip-1080p.webm');
+    await expect(targetPage.locator('#results-list')).toContainText('/get_file/1/abc/clip-720p.mp4/?br=1200');
+    await expect(targetPage.locator('#results-list')).toContainText('/get_file/2/xyz/clip-480p.mp4/?token=abc');
+    await expect(targetPage.locator('[data-testid="embed-card"]')).toHaveCount(1);
+    await expect(targetPage.locator('#embeds-list')).toContainText(/Vimeo/i);
+    expect(dialogs).toEqual([]);
+  });
 });

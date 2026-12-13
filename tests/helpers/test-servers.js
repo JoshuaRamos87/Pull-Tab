@@ -196,7 +196,7 @@ async function createWorkerBridgeServer(env = {}) {
   });
 }
 
-function createMockTargetServer(fixtureBytes) {
+function createMockTargetServer(fixtureBytes, getCdnUrl = () => '') {
   const posterSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#141619"/><rect x="20" y="20" width="280" height="140" fill="#E5482E" rx="8"/></svg>`;
 
   const masterM3u8 = [
@@ -222,6 +222,7 @@ function createMockTargetServer(fixtureBytes) {
   return http.createServer((req, res) => {
     const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = urlObj.pathname;
+    const cdnUrl = getCdnUrl();
 
     if (pathname === '/cors-page') {
       const headers = {
@@ -454,6 +455,207 @@ function createMockTargetServer(fixtureBytes) {
       return;
     }
 
+    if (pathname === '/hotlink-hls-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Hotlink Protected HLS</title>
+</head>
+<body>
+  <video controls>
+    <source src="${cdnUrl}/hotlink/master.m3u8" type="application/vnd.apple.mpegurl">
+  </video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/scan-embed-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Embed Host Page</title>
+</head>
+<body>
+  <iframe src="${cdnUrl}/embed/player" allow="fullscreen; autoplay" title="Protected Player"></iframe>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/mse-blob-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>MSE Blob Player</title>
+</head>
+<body>
+  <video id="mse-video" controls></video>
+  <div id="shadow-host"></div>
+  <script src="/mse-init.js"></script>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/mse-init.js') {
+      const js = `(function () {
+  var v = document.getElementById('mse-video');
+  v.src = URL.createObjectURL(new Blob([''], { type: 'video/mp4' }));
+  var host = document.getElementById('shadow-host');
+  var sr = host.attachShadow({ mode: 'open' });
+  var sv = document.createElement('video');
+  sv.src = '/media/clip-720p.webm';
+  sr.appendChild(sv);
+  fetch('/media/master.m3u8').then(function () {
+    document.body.dataset.mseReady = '1';
+    window.__mseReady = true;
+  });
+})();`;
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : js);
+      return;
+    }
+
+    if (pathname === '/tricky-html-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Tricky Formats Page</title>
+</head>
+<body>
+  <a href="/get_file/1/abc/clip-720p.mp4/?br=1200">KVS MP4</a>
+  <video data-setup='{"sources":[{"src":"/media/clip-1080p.webm","type":"video/webm","label":"1080p"}]}'></video>
+  <iframe src="https://player.vimeo.com/video/76979871" allow="fullscreen; autoplay"></iframe>
+  <script>var v = "\\u002fget_file\\u002f2\\u002fxyz\\u002fclip-480p.mp4\\u002f?token=abc";</script>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+  });
+}
+
+function createMockCdnServer(fixtureBytes, getTargetUrl, getCdnUrl) {
+  const hotlinkMaster = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS="avc1.640028,mp4a.40.2"',
+    '720p.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480,CODECS="avc1.4d401f,mp4a.40.2"',
+    '480p.m3u8',
+    '',
+  ].join('\n');
+
+  const hotlinkVariant = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:4',
+    '#EXTINF:4.0,',
+    'segment0.ts',
+    '#EXT-X-ENDLIST',
+    '',
+  ].join('\n');
+
+  return http.createServer((req, res) => {
+    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = urlObj.pathname;
+    const targetUrl = getTargetUrl();
+    const cdnUrl = getCdnUrl();
+    const targetOrigin = targetUrl ? new URL(targetUrl).origin : '';
+    const referer = String(req.headers.referer || '');
+    const origin = String(req.headers.origin || '');
+
+    const hasTargetHotlink =
+      Boolean(targetUrl) &&
+      referer.startsWith(`${targetUrl}/`) &&
+      origin === targetOrigin;
+
+    if (
+      pathname === '/hotlink/master.m3u8' ||
+      pathname === '/hotlink/720p.m3u8' ||
+      pathname === '/hotlink/480p.m3u8'
+    ) {
+      if (!hasTargetHotlink) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden: missing hotlink Referer/Origin');
+        return;
+      }
+      const body = pathname === '/hotlink/master.m3u8' ? hotlinkMaster : hotlinkVariant;
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl',
+        'Content-Length': String(Buffer.byteLength(body)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+      return;
+    }
+
+    if (pathname === '/embed/player') {
+      if (!hasTargetHotlink) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden: missing embed parent Referer/Origin');
+        return;
+      }
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Embedded Player</title>
+</head>
+<body>
+  <video src="/embed/clip.webm" controls></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/embed/clip.webm') {
+      const isSameOriginReferer = Boolean(cdnUrl) && referer.startsWith(`${cdnUrl}/`) && !origin;
+      if (!isSameOriginReferer) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden: invalid same-origin embed video headers');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'video/webm',
+        'Content-Length': String(fixtureBytes.length),
+        'Accept-Ranges': 'bytes',
+      });
+      res.end(req.method === 'HEAD' ? undefined : fixtureBytes);
+      return;
+    }
+
+    if (pathname === '/hotlink/clip.webm') {
+      if (!hasTargetHotlink) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden: missing hotlink Referer/Origin');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'video/webm',
+        'Content-Length': String(fixtureBytes.length),
+        'Accept-Ranges': 'bytes',
+      });
+      res.end(req.method === 'HEAD' ? undefined : fixtureBytes);
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
   });
@@ -462,6 +664,9 @@ function createMockTargetServer(fixtureBytes) {
 export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
   const fixtureBytes = fs.readFileSync(FIXTURE_PATH);
 
+  let targetUrl = '';
+  let cdnUrl = '';
+
   const staticServer = createStaticAppServer({ defaultWorkerUrl });
   const workerTestServer = await createWorkerBridgeServer({ ALLOW_LOCAL_TARGETS: 'true' });
   const workerProdServer = await createWorkerBridgeServer({});
@@ -469,14 +674,21 @@ export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
     ALLOWED_ORIGIN: 'https://joshuaramos87.github.io',
     ALLOW_LOCAL_TARGETS: 'true',
   });
-  const targetServer = createMockTargetServer(fixtureBytes);
+  const targetServer = createMockTargetServer(fixtureBytes, () => cdnUrl);
+  const cdnServer = createMockCdnServer(fixtureBytes, () => targetUrl, () => cdnUrl);
 
-  const [appUrl, workerUrl, prodWorkerUrl, lockedWorkerUrl, targetUrl] = await Promise.all([
+  let appUrl;
+  let workerUrl;
+  let prodWorkerUrl;
+  let lockedWorkerUrl;
+
+  [appUrl, workerUrl, prodWorkerUrl, lockedWorkerUrl, targetUrl, cdnUrl] = await Promise.all([
     listenEphemeral(staticServer),
     listenEphemeral(workerTestServer),
     listenEphemeral(workerProdServer),
     listenEphemeral(workerLockedServer),
     listenEphemeral(targetServer),
+    listenEphemeral(cdnServer),
   ]);
 
   return {
@@ -485,6 +697,7 @@ export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
     prodWorkerUrl,
     lockedWorkerUrl,
     targetUrl,
+    cdnUrl,
     fixturePath: FIXTURE_PATH,
     fixtureBytes,
     async close() {
@@ -494,6 +707,7 @@ export async function startTestEnvironment({ defaultWorkerUrl = '' } = {}) {
         closeServer(workerProdServer),
         closeServer(workerLockedServer),
         closeServer(targetServer),
+        closeServer(cdnServer),
       ]);
     },
   };
