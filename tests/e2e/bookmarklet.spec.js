@@ -341,7 +341,7 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
     // 1) Normal postMessage path
     const targetPage = await context.newPage();
     await targetPage.goto(`${env.targetUrl}/mse-blob-page`);
-    await targetPage.waitForFunction(() => Boolean(window.__mseReady));
+    await targetPage.waitForFunction(() => Boolean(window.__mseReady) && performance.getEntriesByType('resource').some((e) => e.name.includes('/media/master.m3u8')));
 
     const [popup] = await Promise.all([
       context.waitForEvent('page'),
@@ -367,7 +367,7 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
     // 2) Brave Shields / popup-blocked same-tab fallback path
     const blockedPage = await context.newPage();
     await blockedPage.goto(`${env.targetUrl}/mse-blob-page`);
-    await blockedPage.waitForFunction(() => Boolean(window.__mseReady));
+    await blockedPage.waitForFunction(() => Boolean(window.__mseReady) && performance.getEntriesByType('resource').some((e) => e.name.includes('/media/master.m3u8')));
 
     await Promise.all([
       blockedPage.waitForURL((url) => url.href.startsWith(env.appUrl)),

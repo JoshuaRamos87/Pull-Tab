@@ -516,7 +516,9 @@ function createMockTargetServer(fixtureBytes, getCdnUrl = () => '') {
   var sv = document.createElement('video');
   sv.src = '/media/clip-720p.webm';
   sr.appendChild(sv);
-  fetch('/media/master.m3u8').then(function () {
+  fetch('/media/master.m3u8').then(function (r) {
+    return r.text();
+  }).then(function () {
     document.body.dataset.mseReady = '1';
     window.__mseReady = true;
   });
