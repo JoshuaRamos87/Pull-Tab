@@ -857,14 +857,17 @@ export class PullTabClient {
       : LARGE_BLOB_THRESHOLD_BYTES;
     const knownSize = Number(videoItem?.sizeBytes) || 0;
 
-    const triggerDirectAnchorDownload = (targetUrl, downloadName, openNewTab = false) => {
+    const triggerDirectAnchorDownload = (targetUrl, downloadName, openNewTab = false, noReferrer = false) => {
       const anchor = document.createElement('a');
       anchor.href = targetUrl;
       anchor.download = downloadName;
       if (openNewTab) {
         anchor.target = '_blank';
       }
-      anchor.rel = 'noopener';
+      anchor.rel = noReferrer ? 'noopener noreferrer' : 'noopener';
+      if (noReferrer) {
+        anchor.referrerPolicy = 'no-referrer';
+      }
       anchor.style.display = 'none';
       document.body.appendChild(anchor);
       anchor.click();
@@ -889,6 +892,29 @@ export class PullTabClient {
       );
     };
 
+    let usedDirectBypass = false;
+
+    const tryDirectFetchFallback = async (workerErr) => {
+      const code = workerErr?.upstreamStatus || workerErr?.status;
+      if (
+        this.hasWorker() &&
+        (code === 401 || code === 403 || code === 410) &&
+        videoItem?.kind !== 'hls' &&
+        videoItem?.kind !== 'dash'
+      ) {
+        try {
+          const directRes = await fetch(safeUrl, { referrerPolicy: 'no-referrer' });
+          if (directRes.ok) {
+            usedDirectBypass = true;
+            return directRes;
+          }
+        } catch {
+          // CORS or network error — preserve original Worker error for recovery UI
+        }
+      }
+      throw workerErr;
+    };
+
     if (knownSize >= threshold) {
       if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
         let fileHandle;
@@ -909,7 +935,11 @@ export class PullTabClient {
         }
 
         if (!streamRes.ok) {
-          await parseErrorAndThrow(streamRes);
+          try {
+            await parseErrorAndThrow(streamRes);
+          } catch (workerErr) {
+            streamRes = await tryDirectFetchFallback(workerErr);
+          }
         }
 
         const contentLenHeader = streamRes.headers.get('content-length');
@@ -968,6 +998,7 @@ export class PullTabClient {
         return {
           fallback: false,
           streamedToDisk: true,
+          directBypass: usedDirectBypass,
           filename,
           sizeBytes: loaded,
         };
@@ -984,7 +1015,7 @@ export class PullTabClient {
       response = await fetch(downloadUrl);
     } catch (err) {
       if (!this.hasWorker() && err && err.name === 'TypeError') {
-        triggerDirectAnchorDownload(safeUrl, filename, true);
+        triggerDirectAnchorDownload(safeUrl, filename, true, true);
         return { fallback: true, filename };
       }
       throw createClientError(
@@ -994,18 +1025,26 @@ export class PullTabClient {
     }
 
     if (!response.ok) {
-      await parseErrorAndThrow(response);
+      try {
+        await parseErrorAndThrow(response);
+      } catch (workerErr) {
+        response = await tryDirectFetchFallback(workerErr);
+      }
     }
 
     const contentLengthHeader = response.headers.get('content-length');
     const parsedTotal = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
     const total = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : 0;
 
-    if (total >= threshold && this.hasWorker()) {
+    if (total >= threshold && (this.hasWorker() || usedDirectBypass)) {
       try {
         await response.body?.cancel?.();
       } catch {
         // Ignore stream cancel errors
+      }
+      if (usedDirectBypass) {
+        triggerDirectAnchorDownload(safeUrl, filename, true, true);
+        return { fallback: true, streamedDirect: true, directBypass: true, filename };
       }
       triggerDirectAnchorDownload(downloadUrl, filename, false);
       return { fallback: true, streamedDirect: true, filename };
@@ -1079,6 +1118,7 @@ export class PullTabClient {
 
     return {
       fallback: false,
+      directBypass: usedDirectBypass,
       filename,
       sizeBytes: blob.size,
     };

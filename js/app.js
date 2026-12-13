@@ -36,7 +36,9 @@ import {
   applyResultsFilter,
   flashButtonLabel,
   copyTextToClipboard,
+  setDocumentReferrerPolicy,
   openPreviewModal,
+  showPreviewFallbackNote,
   closePreviewModal,
   openWorkerModal,
   closeWorkerModal,
@@ -124,7 +126,7 @@ function initApp() {
   const cardHandlers = {
     onPreview(video) {
       const streamUrl = client.getStreamUrl(video.url, state.currentPageUrl);
-      const opened = openPreviewModal(els, streamUrl, video.title || video.filename);
+      const opened = openPreviewModal(els, streamUrl, video.title || video.filename, video.url);
       if (!opened) {
         showStatus(els, 'Cannot preview an invalid stream URL.', 'error');
       }
@@ -151,24 +153,30 @@ function initApp() {
         if (outcome?.cancelled) {
           progressEl.textContent = 'Save cancelled';
         } else if (outcome?.streamedToDisk) {
-          progressEl.textContent = '100% · Saved directly to disk';
+          progressEl.textContent = outcome?.directBypass
+            ? '100% · Saved directly from browser'
+            : '100% · Saved directly to disk';
         } else if (outcome?.streamedDirect) {
           progressEl.textContent = 'Streaming download started in browser';
         } else if (outcome?.fallback) {
           progressEl.textContent = 'Opened direct download';
+        } else if (outcome?.directBypass) {
+          progressEl.textContent = '100% · Downloaded directly from browser';
         } else {
           progressEl.textContent = '100% · Download complete';
         }
       } catch (err) {
         progressEl.dataset.state = 'error';
-        const isAuthBlock =
-          err?.upstreamStatus === 403 ||
-          err?.upstreamStatus === 401 ||
-          err?.status === 403 ||
-          err?.status === 401;
-        if (isAuthBlock && recoveryEl) {
-          progressEl.textContent = `Worker download blocked (HTTP ${err.upstreamStatus || err.status}).`;
+        const blockedCode = err?.upstreamStatus || err?.status;
+        const isUpstreamRestricted =
+          blockedCode === 403 || blockedCode === 401 || blockedCode === 410;
+        if (isUpstreamRestricted && recoveryEl) {
+          progressEl.textContent =
+            blockedCode === 410
+              ? 'Worker got HTTP 410 (IP-locked or expired token).'
+              : `Worker download blocked (HTTP ${blockedCode}).`;
           showDownloadAuthRecovery(recoveryEl, video, state.currentPageUrl, {
+            statusCode: blockedCode,
             async onCopyYtdlp(command, button) {
               const copied = await copyTextToClipboard(command);
               if (copied) {
@@ -551,11 +559,48 @@ function initApp() {
     }
   });
 
-  els.previewVideo.addEventListener('error', () => {
-    if (!els.previewModal.hidden && els.previewVideo.getAttribute('src')) {
-      els.previewNote.textContent = 'Browser cannot natively play this media format in <video>. Use Download or Copy Link.';
+  els.previewVideo.addEventListener('loadeddata', () => {
+    if (els.previewModal.hidden) return;
+    const stage = els.previewVideo.dataset.fallbackStage || '';
+    if (stage === 'direct-no-ref' || stage === 'direct-default') {
+      els.previewNote.textContent = 'Playing directly from your browser (bypassed Worker proxy).';
       els.previewNote.hidden = false;
     }
+  });
+
+  els.previewVideo.addEventListener('error', () => {
+    if (els.previewModal.hidden || !els.previewVideo.getAttribute('src')) return;
+
+    const stage = els.previewVideo.dataset.fallbackStage || '';
+    const directUrl = els.previewVideo.dataset.directUrl || '';
+
+    if (stage === 'primary' && directUrl) {
+      els.previewVideo.dataset.fallbackStage = 'direct-no-ref';
+      els.previewNote.textContent = 'Worker stream unavailable — retrying directly from your browser…';
+      els.previewNote.hidden = false;
+      els.previewVideo.removeAttribute('src');
+      setDocumentReferrerPolicy('no-referrer');
+      els.previewVideo.src = directUrl;
+      els.previewVideo.load();
+      return;
+    }
+
+    if (stage === 'direct-no-ref' && directUrl && client.hasWorker()) {
+      els.previewVideo.dataset.fallbackStage = 'direct-default';
+      els.previewVideo.removeAttribute('src');
+      setDocumentReferrerPolicy('strict-origin-when-cross-origin');
+      els.previewVideo.src = directUrl;
+      els.previewVideo.load();
+      return;
+    }
+
+    els.previewVideo.dataset.fallbackStage = 'exhausted';
+    setDocumentReferrerPolicy('strict-origin-when-cross-origin');
+    showPreviewFallbackNote(
+      els,
+      directUrl,
+      'Unable to play this video inside the modal (the host may block proxied streams, require the original page Referer, or use an unsupported codec).'
+    );
   });
 
   // Worker Settings Modal

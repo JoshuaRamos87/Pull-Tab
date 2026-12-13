@@ -966,7 +966,7 @@ async function handleProbeEndpoint(searchParams, env, isHead) {
   clearTimeout(result.timer);
   await cancelBodySafely(result.response);
 
-  if (result.response.status === 405 || result.response.status === 501) {
+  if (result.response.status === 405 || result.response.status === 501 || result.response.status === 403) {
     result = await fetchWithValidatedRedirects(
       result.finalUrl,
       {

@@ -355,15 +355,25 @@ export function buildYtdlpCommand(video, referer = '') {
   return `yt-dlp --user-agent '${escapeShellSingleArg(FFMPEG_USER_AGENT)}' -o '${escapeShellSingleArg(outputTemplate)}' '${escapeShellSingleArg(targetUrl)}'`;
 }
 
-export function showDownloadAuthRecovery(recoveryEl, video, referer = '', { onCopyYtdlp } = {}) {
+export function showDownloadAuthRecovery(
+  recoveryEl,
+  video,
+  referer = '',
+  { statusCode = 403, onCopyYtdlp } = {}
+) {
   if (!recoveryEl) return;
   recoveryEl.replaceChildren();
   recoveryEl.hidden = false;
 
   const hintEl = document.createElement('p');
   hintEl.className = 'recovery-hint';
-  hintEl.textContent =
-    'Blocked by upstream host (403/401 — often IP-locked or session-bound). Try a direct browser download or copy a yt-dlp command:';
+  if (statusCode === 410) {
+    hintEl.textContent =
+      'Upstream returned HTTP 410 Gone (often IP-locked to your device or token expired). Try opening directly from your browser, copy a yt-dlp command, or re-run the bookmarklet on the source page:';
+  } else {
+    hintEl.textContent =
+      'Blocked by upstream host (403/401 — often IP-locked or session-bound). Try a direct browser download or copy a yt-dlp command:';
+  }
 
   const actionsEl = document.createElement('div');
   actionsEl.className = 'recovery-actions';
@@ -375,12 +385,25 @@ export function showDownloadAuthRecovery(recoveryEl, video, referer = '', { onCo
     directLink.dataset.testid = 'direct-download-fallback';
     directLink.href = safeDirectUrl;
     directLink.target = '_blank';
-    directLink.rel = 'noopener';
+    directLink.rel = 'noopener noreferrer';
+    directLink.referrerPolicy = 'no-referrer';
     if (video?.filename) {
       directLink.download = String(video.filename);
     }
     directLink.textContent = 'Try Direct Download';
     actionsEl.appendChild(directLink);
+  }
+
+  const safeReferer = getSafeHttpUrl(referer);
+  if (statusCode === 410 && safeReferer) {
+    const sourceLink = document.createElement('a');
+    sourceLink.className = 'recovery-btn';
+    sourceLink.dataset.testid = 'reopen-source-page';
+    sourceLink.href = safeReferer;
+    sourceLink.target = '_blank';
+    sourceLink.rel = 'noopener noreferrer';
+    sourceLink.textContent = 'Open Source Page';
+    actionsEl.appendChild(sourceLink);
   }
 
   const ytdlpBtn = document.createElement('button');
@@ -690,25 +713,62 @@ export function flashButtonLabel(button, temporaryLabel, durationMs = 1800) {
   }, durationMs);
 }
 
-export function openPreviewModal(els, streamUrl, title) {
-  const safeUrl = getSafeHttpUrl(streamUrl);
-  if (!safeUrl) return false;
+export function setDocumentReferrerPolicy(policy = 'strict-origin-when-cross-origin') {
+  if (typeof document === 'undefined' || !document.head) return;
+  for (const existing of document.head.querySelectorAll('meta[name="referrer"]')) {
+    existing.remove();
+  }
+  const meta = document.createElement('meta');
+  meta.name = 'referrer';
+  meta.content = policy;
+  document.head.appendChild(meta);
+}
+
+export function openPreviewModal(els, streamUrl, title, directUrl = '') {
+  const safeStreamUrl = getSafeHttpUrl(streamUrl);
+  const safeDirectUrl = getSafeHttpUrl(directUrl);
+  const initialUrl = safeStreamUrl || safeDirectUrl;
+  if (!initialUrl) return false;
 
   els.previewTitle.textContent = title || 'Video Preview';
   els.previewNote.hidden = true;
-  els.previewNote.textContent = '';
-  els.previewVideo.src = safeUrl;
+  els.previewNote.replaceChildren();
+  setDocumentReferrerPolicy('strict-origin-when-cross-origin');
+  els.previewVideo.dataset.fallbackStage = 'primary';
+  els.previewVideo.dataset.directUrl = safeDirectUrl || initialUrl;
+  els.previewVideo.src = initialUrl;
   els.previewModal.hidden = false;
   els.previewVideo.load();
   return true;
 }
 
+export function showPreviewFallbackNote(els, directUrl, message) {
+  if (!els.previewNote) return;
+  els.previewNote.replaceChildren();
+  els.previewNote.appendChild(document.createTextNode(`${message} `));
+  const safeDirectUrl = getSafeHttpUrl(directUrl);
+  if (safeDirectUrl) {
+    const link = document.createElement('a');
+    link.href = safeDirectUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.referrerPolicy = 'no-referrer';
+    link.dataset.testid = 'preview-direct-link';
+    link.textContent = 'Open video directly';
+    els.previewNote.appendChild(link);
+  }
+  els.previewNote.hidden = false;
+}
+
 export function closePreviewModal(els) {
+  els.previewVideo.dataset.fallbackStage = '';
+  els.previewVideo.dataset.directUrl = '';
+  setDocumentReferrerPolicy('strict-origin-when-cross-origin');
   els.previewVideo.pause();
   els.previewVideo.removeAttribute('src');
   els.previewVideo.load();
   els.previewNote.hidden = true;
-  els.previewNote.textContent = '';
+  els.previewNote.replaceChildren();
   els.previewModal.hidden = true;
 }
 

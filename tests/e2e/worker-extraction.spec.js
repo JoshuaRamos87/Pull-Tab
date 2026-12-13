@@ -636,4 +636,85 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
     expect(result.capturedAnchor.href).toContain(encodeURIComponent(clipUrl));
     expect(result.capturedAnchor.rel).not.toContain('noreferrer');
   });
+
+  test('bypasses Worker HTTP 410 for Preview and CORS downloads via no-referrer direct fallback, and renders 410 recovery UI when blocked', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    // 1) Preview retries direct URL with no-referrer when Worker /api/stream hits HTTP 410
+    await page.locator('#url-input').fill(`${env.targetUrl}/ip-locked-410-preview-page`);
+    await page.locator('#extract-btn').click();
+
+    const previewCard = page.locator('[data-testid="video-card"]').first();
+    await expect(previewCard).toBeVisible();
+    await previewCard.locator('[data-testid="preview-btn"]').click();
+    await expect(page.locator('#preview-modal')).toBeVisible();
+
+    await expect(async () => {
+      const state = await page.evaluate(() => {
+        const v = document.getElementById('preview-video');
+        return {
+          readyState: v.readyState,
+          videoWidth: v.videoWidth,
+          stage: v.dataset.fallbackStage,
+        };
+      });
+      expect(state.stage).toBe('direct-no-ref');
+      expect(state.readyState).toBeGreaterThanOrEqual(2);
+      expect(state.videoWidth).toBeGreaterThan(0);
+    }).toPass();
+
+    await expect(page.locator('#preview-note')).toContainText(/bypassed Worker proxy/i);
+    await page.locator('#preview-close-btn').click();
+    await expect(page.locator('#preview-modal')).toBeHidden();
+
+    // 2) Download automatically falls back to direct no-referrer fetch when CORS allows it
+    await page.locator('#url-input').fill(`${env.targetUrl}/ip-locked-410-cors-page`);
+    await page.locator('#extract-btn').click();
+
+    const corsCard = page.locator('[data-testid="video-card"]').first();
+    await expect(corsCard).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      corsCard.locator('[data-testid="download-btn"]').click(),
+    ]);
+    const downloadPath = await download.path();
+    const expectedSize = fs.statSync(new URL('../fixtures/sample.webm', import.meta.url)).size;
+    expect(fs.statSync(downloadPath).size).toBe(expectedSize);
+    await expect(corsCard.locator('[data-testid="download-progress"]')).toContainText(
+      /Downloaded directly from browser/i,
+    );
+
+    // 3) Strict HTTP 410 without CORS renders 410 recovery actions (direct no-referrer + Open Source Page + Copy yt-dlp)
+    await page.locator('#url-input').fill(`${env.targetUrl}/ip-locked-410-page`);
+    await page.locator('#extract-btn').click();
+
+    const strictCard = page.locator('[data-testid="video-card"]').first();
+    await expect(strictCard).toBeVisible();
+    await strictCard.locator('[data-testid="download-btn"]').click();
+
+    await expect(strictCard.locator('[data-testid="download-progress"]')).toContainText(/410/);
+
+    const directFallback = strictCard.locator('[data-testid="direct-download-fallback"]');
+    await expect(directFallback).toBeVisible();
+    await expect(directFallback).toHaveAttribute('href', `${env.targetUrl}/media/ip-locked-410.webm`);
+    await expect(directFallback).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(directFallback).toHaveAttribute('referrerpolicy', 'no-referrer');
+
+    const sourceLink = strictCard.locator('[data-testid="reopen-source-page"]');
+    await expect(sourceLink).toBeVisible();
+    await expect(sourceLink).toHaveAttribute('href', `${env.targetUrl}/ip-locked-410-page`);
+
+    const copyYtdlpBtn = strictCard.locator('[data-testid="copy-ytdlp-btn"]');
+    await copyYtdlpBtn.click();
+    await expect(copyYtdlpBtn).toHaveText('Copied');
+    const ytdlpCmd = await page.evaluate(() => navigator.clipboard.readText());
+    expect(ytdlpCmd).toContain(`--referer '${env.targetUrl}/ip-locked-410-page'`);
+    expect(ytdlpCmd).toContain(`${env.targetUrl}/media/ip-locked-410.webm`);
+  });
 });

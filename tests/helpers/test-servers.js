@@ -484,6 +484,70 @@ function createMockTargetServer(fixtureBytes, getCdnUrl = () => '') {
       return;
     }
 
+    if (pathname === '/ip-locked-410-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>HTTP 410 IP-Locked Media</title>
+</head>
+<body>
+  <video src="/media/ip-locked-410.webm"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/media/ip-locked-410.webm') {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : 'Gone');
+      return;
+    }
+
+    if (pathname === '/ip-locked-410-preview-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>HTTP 410 Preview Bypass Media</title>
+</head>
+<body>
+  <video src="/media/ip-locked-410-preview.webm"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/ip-locked-410-cors-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>HTTP 410 CORS Bypass Media</title>
+</head>
+<body>
+  <video src="/media/ip-locked-410-cors.webm"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (
+      (pathname === '/media/ip-locked-410-preview.webm' ||
+        pathname === '/media/ip-locked-410-cors.webm') &&
+      req.headers.referer
+    ) {
+      res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : 'Gone - IP or Referer blocked');
+      return;
+    }
+
     if (pathname === '/embeds-page') {
       const html = `<!DOCTYPE html>
 <html>
@@ -559,7 +623,10 @@ function createMockTargetServer(fixtureBytes, getCdnUrl = () => '') {
     }
 
     if (pathname.startsWith('/media/') && pathname.endsWith('.webm')) {
-      const allowCors = pathname === '/media/clip-720p.webm' || urlObj.searchParams.get('cors') === '1';
+      const allowCors =
+        pathname === '/media/clip-720p.webm' ||
+        pathname === '/media/ip-locked-410-cors.webm' ||
+        urlObj.searchParams.get('cors') === '1';
       const corsHeaders = allowCors
         ? {
             'Access-Control-Allow-Origin': '*',
