@@ -38,8 +38,10 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
     expect(dragHref).toBeTruthy();
     expect(dragHref.startsWith('javascript:')).toBe(true);
     expect(previewCode).toBe(dragHref);
+    expect(previewCode.length).toBeLessThan(3100);
     expect(previewCode).not.toContain('#');
     expect(previewCode).not.toContain('%');
+    await expect(page.locator('[data-testid="bookmarklet-size-hint"]')).toContainText(/chars/i);
 
     await page.locator('#bookmarklet-mode-bar').click();
     await expect(page.locator('#bookmarklet-mode-bar')).toBeChecked();
@@ -48,6 +50,7 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
 
     expect(barPreviewCode.startsWith('javascript:')).toBe(true);
     expect(barDragHref).toBe(barPreviewCode);
+    expect(barPreviewCode.length).toBeLessThan(3100);
     expect(barPreviewCode).not.toBe(previewCode);
     expect(barPreviewCode).not.toContain('#');
     expect(barPreviewCode).not.toContain('%');
@@ -432,5 +435,67 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
     await expect(targetPage.locator('[data-testid="embed-card"]')).toHaveCount(1);
     await expect(targetPage.locator('#embeds-list')).toContainText(/Vimeo/i);
     expect(dialogs).toEqual([]);
+  });
+
+  test('falls back to built-in inline extractor when target CSP blocks external bookmarklet-runner.js', async ({
+    page,
+    context,
+  }) => {
+    await page.goto(env.appUrl);
+    await page.locator('#footer-bookmarklet-btn').click();
+    await expect(page.locator('#bookmarklet-mode-auto')).toBeChecked();
+    const bookmarkletCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const scriptBody = bookmarkletCode.slice('javascript:'.length);
+
+    // 1) Normal postMessage popup path under strict script-src CSP
+    const targetPage = await context.newPage();
+    await targetPage.goto(`${env.targetUrl}/csp-video-page`);
+
+    const [popup] = await Promise.all([
+      context.waitForEvent('page'),
+      targetPage.evaluate((code) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Run';
+        btn.addEventListener('click', () => {
+          new Function(code)();
+        });
+        document.body.appendChild(btn);
+        btn.click();
+      }, scriptBody),
+    ]);
+
+    await popup.waitForLoadState('domcontentloaded');
+    await expect(popup.locator('#results-section')).toBeVisible();
+    await expect(popup.locator('#results-page-title')).toContainText('CSP Protected Video');
+    await expect(popup.locator('[data-testid="video-card"]')).toHaveCount(1);
+    await expect(popup.locator('#results-list')).toContainText('/media/clip-720p.webm');
+
+    const runnerLoadedOnCsp = await targetPage.evaluate(() => typeof window.__ptbmRun);
+    expect(runnerLoadedOnCsp).toBe('undefined');
+
+    // 2) Brave Shields / popup-blocked same-tab path under strict CSP
+    const blockedPage = await context.newPage();
+    await blockedPage.goto(`${env.targetUrl}/csp-video-page`);
+
+    await Promise.all([
+      blockedPage.waitForURL((url) => url.href.startsWith(env.appUrl)),
+      blockedPage.evaluate((code) => {
+        window.open = () => null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Run';
+        btn.addEventListener('click', () => {
+          new Function(code)();
+        });
+        document.body.appendChild(btn);
+        btn.click();
+      }, scriptBody),
+    ]);
+
+    await expect(blockedPage.locator('#results-section')).toBeVisible();
+    await expect(blockedPage.locator('#results-page-title')).toContainText('CSP Protected Video');
+    await expect(blockedPage.locator('[data-testid="video-card"]')).toHaveCount(1);
+    await expect(blockedPage.locator('#results-list')).toContainText('/media/clip-720p.webm');
   });
 });

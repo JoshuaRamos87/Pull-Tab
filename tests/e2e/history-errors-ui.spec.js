@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { APP_VERSION } from '../../js/version.js';
 import { startTestEnvironment } from '../helpers/test-servers.js';
 
 let env;
@@ -176,9 +177,10 @@ test.describe('History, Error States, Clipboard, XSS & Mobile Layout', () => {
     const headerBadge = page.locator('[data-testid="header-version"]');
     const footerBadge = page.locator('[data-testid="app-version"]');
 
-    await expect(headerBadge).toContainText('v1.2.0');
+    const expectedVersionLabel = `v${APP_VERSION}`;
+    await expect(headerBadge).toContainText(expectedVersionLabel);
     await expect(footerBadge).toHaveAttribute('data-css-sync', 'ok');
-    await expect(footerBadge).toContainText('v1.2.0');
+    await expect(footerBadge).toContainText(expectedVersionLabel);
     await expect(footerBadge).toContainText('CSS ok');
 
     await page.route('**/css/styles.css*', async (route) => {

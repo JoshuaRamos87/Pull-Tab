@@ -715,6 +715,25 @@ function createMockTargetServer(fixtureBytes, getCdnUrl = () => '') {
       return;
     }
 
+    if (pathname === '/csp-video-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>CSP Protected Video</title>
+</head>
+<body>
+  <video src="/media/clip-720p.webm" controls></video>
+</body>
+</html>`;
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "script-src 'self' 'unsafe-eval'",
+      });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
   });

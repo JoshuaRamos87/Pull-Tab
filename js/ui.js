@@ -106,6 +106,7 @@ export function getElements() {
     bookmarkletCloseBtn: document.getElementById('bookmarklet-close-btn'),
     bookmarkletDragLink: document.getElementById('bookmarklet-drag-link'),
     bookmarkletCopyBtn: document.getElementById('bookmarklet-copy-btn'),
+    bookmarkletSizeHint: document.getElementById('bookmarklet-size-hint'),
     bookmarkletCodePreview: document.getElementById('bookmarklet-code-preview'),
     bookmarkletModeAuto: document.getElementById('bookmarklet-mode-auto'),
     bookmarkletModeBar: document.getElementById('bookmarklet-mode-bar'),
@@ -745,6 +746,11 @@ export function updateBookmarkletCode(els, bookmarkletCode) {
   }
   if (els.bookmarkletCodePreview) {
     els.bookmarkletCodePreview.value = code;
+  }
+  if (els.bookmarkletSizeHint) {
+    els.bookmarkletSizeHint.textContent = code
+      ? `Compact mobile-safe loader (${code.length.toLocaleString()} chars) · auto-updates from Pull-Tab with built-in CSP fallback.`
+      : '';
   }
 }
 

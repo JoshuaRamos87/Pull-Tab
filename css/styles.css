@@ -10,7 +10,7 @@
 
 :root,
 [data-theme="light"] {
-  --pulltab-css-version: "1.2.0";
+  --pulltab-css-version: "1.2.1";
   --bg: #F7F6F2;
   --surface: #FFFFFF;
   --surface-subtle: #F1EFE9;

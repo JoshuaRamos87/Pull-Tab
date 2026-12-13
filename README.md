@@ -4,7 +4,7 @@ Pull-Tab is a zero-build, static web utility for inspecting publicly accessible 
 
 > **Scope:** Pull-Tab works only with publicly accessible HTML5 media and streams. It automatically flags DRM-protected streams and disables downloads on them rather than circumventing DRM, paywalls, or authentication.
 
-The app footer and header display the active version (`v1.2.0`) alongside a CSS sync check (`CSS ok` / `CSS stale`) so cached assets are immediately visible after a deploy.
+The app footer and header display the active version (`v1.2.1`) alongside a CSS sync check (`CSS ok` / `CSS stale`) so cached assets are immediately visible after a deploy.
 
 ## Static Frontend Hosting
 
