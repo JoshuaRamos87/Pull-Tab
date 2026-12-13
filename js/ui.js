@@ -105,6 +105,8 @@ export function getElements() {
     bookmarkletDragLink: document.getElementById('bookmarklet-drag-link'),
     bookmarkletCopyBtn: document.getElementById('bookmarklet-copy-btn'),
     bookmarkletCodePreview: document.getElementById('bookmarklet-code-preview'),
+    bookmarkletModeAuto: document.getElementById('bookmarklet-mode-auto'),
+    bookmarkletModeBar: document.getElementById('bookmarklet-mode-bar'),
 
     historyDrawer: document.getElementById('history-drawer'),
     historySearchInput: document.getElementById('history-search-input'),
@@ -576,8 +578,7 @@ export function setWorkerTestStatus(els, message, state = '') {
   }
 }
 
-export function openBookmarkletModal(els, bookmarkletCode) {
-  if (!els.bookmarkletModal) return;
+export function updateBookmarkletCode(els, bookmarkletCode) {
   const code = typeof bookmarkletCode === 'string' && bookmarkletCode.startsWith('javascript:')
     ? bookmarkletCode
     : '';
@@ -591,6 +592,22 @@ export function openBookmarkletModal(els, bookmarkletCode) {
   if (els.bookmarkletCodePreview) {
     els.bookmarkletCodePreview.value = code;
   }
+}
+
+export function setBookmarkletFallbackModeUI(els, mode = 'auto') {
+  const isBar = mode === 'bar';
+  if (els.bookmarkletModeAuto) {
+    els.bookmarkletModeAuto.checked = !isBar;
+  }
+  if (els.bookmarkletModeBar) {
+    els.bookmarkletModeBar.checked = isBar;
+  }
+}
+
+export function openBookmarkletModal(els, bookmarkletCode, mode = 'auto') {
+  if (!els.bookmarkletModal) return;
+  setBookmarkletFallbackModeUI(els, mode);
+  updateBookmarkletCode(els, bookmarkletCode);
   els.bookmarkletModal.hidden = false;
   if (els.bookmarkletCopyBtn) {
     els.bookmarkletCopyBtn.focus();

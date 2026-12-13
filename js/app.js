@@ -10,6 +10,8 @@ import {
   setWorkerUrl,
   getTheme,
   setTheme,
+  getBookmarkletFallbackMode,
+  setBookmarkletFallbackMode,
   getHistory,
   addHistoryEntry,
   removeHistoryEntry,
@@ -37,6 +39,7 @@ import {
   closeWorkerModal,
   setWorkerTestStatus,
   openBookmarkletModal,
+  updateBookmarkletCode,
   closeBookmarkletModal,
   openHistoryDrawer,
   closeHistoryDrawer,
@@ -397,9 +400,31 @@ function initApp() {
 
   // 1-Tap Bookmarklet Modal
   const handleOpenBookmarklet = () => {
-    const code = buildBookmarkletCode(window.location.href);
-    openBookmarkletModal(els, code);
+    const mode = getBookmarkletFallbackMode();
+    const code = buildBookmarkletCode(window.location.href, { blockedFallback: mode });
+    openBookmarkletModal(els, code, mode);
   };
+
+  const handleFallbackModeChange = (nextMode) => {
+    const savedMode = setBookmarkletFallbackMode(nextMode);
+    const code = buildBookmarkletCode(window.location.href, { blockedFallback: savedMode });
+    updateBookmarkletCode(els, code);
+  };
+
+  if (els.bookmarkletModeAuto) {
+    els.bookmarkletModeAuto.addEventListener('change', () => {
+      if (els.bookmarkletModeAuto.checked) {
+        handleFallbackModeChange('auto');
+      }
+    });
+  }
+  if (els.bookmarkletModeBar) {
+    els.bookmarkletModeBar.addEventListener('change', () => {
+      if (els.bookmarkletModeBar.checked) {
+        handleFallbackModeChange('bar');
+      }
+    });
+  }
 
   if (els.openBookmarkletBtn) {
     els.openBookmarkletBtn.addEventListener('click', handleOpenBookmarklet);

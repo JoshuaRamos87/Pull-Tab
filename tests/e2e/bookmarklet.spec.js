@@ -21,7 +21,7 @@ function encodeHashPayload(obj) {
 }
 
 test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
-  test('opens modal from triggers, builds safe javascript: URL without # or %, copies code, and closes on Escape', async ({
+  test('opens modal from triggers, toggles fallback modes, builds safe javascript: URL without # or %, copies code, and closes on Escape', async ({
     page,
     context,
   }) => {
@@ -30,6 +30,7 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
 
     await page.locator('#footer-bookmarklet-btn').click();
     await expect(page.locator('#bookmarklet-modal')).toBeVisible();
+    await expect(page.locator('#bookmarklet-mode-auto')).toBeChecked();
 
     const dragHref = await page.locator('#bookmarklet-drag-link').getAttribute('href');
     const previewCode = await page.locator('#bookmarklet-code-preview').inputValue();
@@ -39,6 +40,20 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
     expect(previewCode).toBe(dragHref);
     expect(previewCode).not.toContain('#');
     expect(previewCode).not.toContain('%');
+
+    await page.locator('#bookmarklet-mode-bar').click();
+    await expect(page.locator('#bookmarklet-mode-bar')).toBeChecked();
+    const barDragHref = await page.locator('#bookmarklet-drag-link').getAttribute('href');
+    const barPreviewCode = await page.locator('#bookmarklet-code-preview').inputValue();
+
+    expect(barPreviewCode.startsWith('javascript:')).toBe(true);
+    expect(barDragHref).toBe(barPreviewCode);
+    expect(barPreviewCode).not.toBe(previewCode);
+    expect(barPreviewCode).not.toContain('#');
+    expect(barPreviewCode).not.toContain('%');
+
+    await page.locator('#bookmarklet-mode-auto').click();
+    await expect(page.locator('#bookmarklet-code-preview')).toHaveValue(previewCode);
 
     await page.locator('#bookmarklet-copy-btn').click();
     await expect(page.locator('#bookmarklet-copy-btn')).toHaveText(/Copied/i);
@@ -139,5 +154,178 @@ test.describe('1-Tap Bookmarklet (Desktop & Mobile)', () => {
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
     );
     expect(modalOverflow).toBe(false);
+  });
+
+  test('auto-navigates same tab when window.open is blocked (Brave Shields) and extracts all 5 videos without alert', async ({
+    page,
+    context,
+  }) => {
+    await page.goto(env.appUrl);
+    await page.locator('#footer-bookmarklet-btn').click();
+    await expect(page.locator('#bookmarklet-mode-auto')).toBeChecked();
+    const bookmarkletCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const scriptBody = bookmarkletCode.slice('javascript:'.length);
+
+    const targetPage = await context.newPage();
+    const dialogs = [];
+    targetPage.on('dialog', async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await targetPage.goto(`${env.targetUrl}/no-cors-page`);
+    await Promise.all([
+      targetPage.waitForURL((url) => url.href.startsWith(env.appUrl)),
+      targetPage.evaluate((code) => {
+        window.open = () => null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Run';
+        btn.addEventListener('click', () => {
+          new Function(code)();
+        });
+        document.body.appendChild(btn);
+        btn.click();
+      }, scriptBody),
+    ]);
+
+    await expect(targetPage.locator('#results-section')).toBeVisible();
+    await expect(targetPage.locator('#results-page-title')).toContainText('Multi Video Page');
+    await expect(targetPage.locator('[data-testid="video-card"]')).toHaveCount(5);
+    expect(targetPage.url()).not.toContain('#bookmarklet-data=');
+    expect(dialogs).toEqual([]);
+  });
+
+  test('shows floating bar in bar mode when window.open is blocked, copies HTML cleanly, and opens new tab via postMessage', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(env.appUrl);
+    await page.locator('#footer-bookmarklet-btn').click();
+    await page.locator('#bookmarklet-mode-bar').click();
+    const bookmarkletCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const scriptBody = bookmarkletCode.slice('javascript:'.length);
+
+    const targetPage = await context.newPage();
+    const dialogs = [];
+    targetPage.on('dialog', async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await targetPage.goto(`${env.targetUrl}/no-cors-page`);
+    await targetPage.evaluate((code) => {
+      window.open = () => null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Run';
+      btn.addEventListener('click', () => {
+        new Function(code)();
+      });
+      document.body.appendChild(btn);
+      btn.click();
+    }, scriptBody);
+
+    await expect(targetPage.locator('#pulltab-bm-bar')).toBeVisible();
+    await expect(targetPage.locator('#pulltab-bm-newtab')).toBeVisible();
+    await expect(targetPage.locator('#pulltab-bm-sametab')).toBeVisible();
+    await expect(targetPage.locator('#pulltab-bm-copy')).toBeVisible();
+    await expect(targetPage.locator('#pulltab-bm-close')).toBeVisible();
+
+    await targetPage.locator('#pulltab-bm-copy').click();
+    await expect(targetPage.locator('#pulltab-bm-copy')).toHaveText('Copied!');
+
+    const copiedHtml = await targetPage.evaluate(() => navigator.clipboard.readText());
+    expect(copiedHtml).toContain('Multi Video Page');
+    expect(copiedHtml).toContain('/media/clip-1080p.webm');
+    expect(copiedHtml).not.toContain('pulltab-bm-bar');
+
+    const [popup] = await Promise.all([
+      context.waitForEvent('page'),
+      targetPage.locator('#pulltab-bm-newtab').click(),
+    ]);
+
+    await popup.waitForLoadState('domcontentloaded');
+    await expect(popup.locator('#results-section')).toBeVisible();
+    await expect(popup.locator('#results-page-title')).toContainText('Multi Video Page');
+    await expect(popup.locator('[data-testid="video-card"]')).toHaveCount(5);
+    await expect(popup.locator('#status-banner')).toContainText(/Bookmarklet/i);
+
+    await expect(targetPage.locator('#pulltab-bm-bar')).toHaveCount(0);
+    expect(targetPage.url()).toBe(`${env.targetUrl}/no-cors-page`);
+    expect(dialogs).toEqual([]);
+  });
+
+  test('supports floating bar Same Tab link and falls back to floating bar on empty pages in auto mode', async ({
+    page,
+    context,
+  }) => {
+    await page.goto(env.appUrl);
+    await page.locator('#footer-bookmarklet-btn').click();
+    await expect(page.locator('#bookmarklet-mode-auto')).toBeChecked();
+    const autoCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const autoScript = autoCode.slice('javascript:'.length);
+
+    await page.locator('#bookmarklet-mode-bar').click();
+    const barCode = await page.locator('#bookmarklet-code-preview').inputValue();
+    const barScript = barCode.slice('javascript:'.length);
+
+    const emptyPage = await context.newPage();
+    const emptyDialogs = [];
+    emptyPage.on('dialog', async (dialog) => {
+      emptyDialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await emptyPage.goto(`${env.targetUrl}/empty-page`);
+    await emptyPage.evaluate((code) => {
+      window.open = () => null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Run';
+      btn.addEventListener('click', () => {
+        new Function(code)();
+      });
+      document.body.appendChild(btn);
+      btn.click();
+    }, autoScript);
+
+    await expect(emptyPage.locator('#pulltab-bm-bar')).toBeVisible();
+    expect(emptyPage.url()).toBe(`${env.targetUrl}/empty-page`);
+    await emptyPage.locator('#pulltab-bm-close').click();
+    await expect(emptyPage.locator('#pulltab-bm-bar')).toHaveCount(0);
+    expect(emptyDialogs).toEqual([]);
+
+    const sameTabPage = await context.newPage();
+    const sameTabDialogs = [];
+    sameTabPage.on('dialog', async (dialog) => {
+      sameTabDialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await sameTabPage.goto(`${env.targetUrl}/no-cors-page`);
+    await sameTabPage.evaluate((code) => {
+      window.open = () => null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Run';
+      btn.addEventListener('click', () => {
+        new Function(code)();
+      });
+      document.body.appendChild(btn);
+      btn.click();
+    }, barScript);
+
+    await expect(sameTabPage.locator('#pulltab-bm-sametab')).toBeVisible();
+    await Promise.all([
+      sameTabPage.waitForURL((url) => url.href.startsWith(env.appUrl)),
+      sameTabPage.locator('#pulltab-bm-sametab').click(),
+    ]);
+
+    await expect(sameTabPage.locator('#results-section')).toBeVisible();
+    await expect(sameTabPage.locator('#results-page-title')).toContainText('Multi Video Page');
+    await expect(sameTabPage.locator('[data-testid="video-card"]')).toHaveCount(5);
+    expect(sameTabDialogs).toEqual([]);
   });
 });

@@ -7,9 +7,11 @@ const KEYS = {
   workerUrl: 'pulltab:workerUrl',
   theme: 'pulltab:theme',
   history: 'pulltab:history',
+  bookmarkletFallback: 'pulltab:bookmarkletFallback',
 };
 
 const VALID_THEMES = new Set(['system', 'light', 'dark']);
+const VALID_BOOKMARKLET_MODES = new Set(['auto', 'bar']);
 const MAX_HISTORY_ITEMS = 50;
 
 function getStorage() {
@@ -94,6 +96,19 @@ export function setTheme(theme) {
     ? theme
     : 'system';
   safeSetItem(KEYS.theme, normalized);
+  return normalized;
+}
+
+export function getBookmarkletFallbackMode() {
+  const raw = safeGetItem(KEYS.bookmarkletFallback);
+  return raw === 'bar' ? 'bar' : 'auto';
+}
+
+export function setBookmarkletFallbackMode(mode) {
+  const normalized = typeof mode === 'string' && VALID_BOOKMARKLET_MODES.has(mode)
+    ? mode
+    : 'auto';
+  safeSetItem(KEYS.bookmarkletFallback, normalized);
   return normalized;
 }
 

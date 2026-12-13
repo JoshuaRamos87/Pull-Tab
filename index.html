@@ -310,7 +310,27 @@
         </div>
 
         <div class="bookmarklet-block">
-          <h3 class="bookmarklet-label">Mobile (Android Chrome)</h3>
+          <h3 class="bookmarklet-label">When popups are blocked (Brave Shields / Mobile)</h3>
+          <div class="bookmarklet-mode-options" role="radiogroup" aria-label="Popup-blocked fallback behavior">
+            <label class="bookmarklet-mode-option" for="bookmarklet-mode-auto">
+              <input type="radio" id="bookmarklet-mode-auto" name="bookmarklet-fallback-mode" value="auto" checked>
+              <span class="bookmarklet-mode-copy">
+                <span class="bookmarklet-mode-title">Auto-open in same tab (1-tap)</span>
+                <span class="bookmarklet-mode-desc">Opens Pull-Tab in the current tab when blocked, or shows the floating bar if full HTML is needed.</span>
+              </span>
+            </label>
+            <label class="bookmarklet-mode-option" for="bookmarklet-mode-bar">
+              <input type="radio" id="bookmarklet-mode-bar" name="bookmarklet-fallback-mode" value="bar">
+              <span class="bookmarklet-mode-copy">
+                <span class="bookmarklet-mode-title">Always show floating bar (keep tab open)</span>
+                <span class="bookmarklet-mode-desc">Shows Open New Tab, Same Tab, and Copy HTML buttons without leaving the page.</span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="bookmarklet-block">
+          <h3 class="bookmarklet-label">Mobile (Android Chrome / Brave)</h3>
           <ol class="bookmarklet-steps">
             <li>Tap <strong>Copy Bookmarklet Code</strong> below.</li>
             <li>Bookmark any page, edit the bookmark, name it <strong>Pull-Tab</strong>, and replace its URL with the copied code.</li>

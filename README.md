@@ -17,7 +17,7 @@ In Direct Mode (without a Worker), Pull-Tab can analyze direct media URLs and CO
 
 When a website blocks cross-origin browser requests (`CORS`) or blocks Cloudflare Worker IPs, you can extract videos directly from your browser tab:
 
-- **1-Tap Bookmarklet:** Open **1-Tap Bookmarklet** in Pull-Tab's footer or Paste HTML tab. On desktop, drag the **Pull-Tab** button to your bookmarks bar. On mobile Chrome, copy the bookmarklet code, save it as a bookmark named `Pull-Tab`, and run it from the address bar on any video page to send the page HTML straight into Pull-Tab.
+- **1-Tap Bookmarklet:** Open **1-Tap Bookmarklet** in Pull-Tab's footer or Paste HTML tab. On desktop, drag the **Pull-Tab** button to your bookmarks bar. On mobile Chrome/Brave, choose your preferred popup-blocked fallback (auto same-tab navigation or floating action bar for Brave Shields), copy the bookmarklet code, save it as a bookmark named `Pull-Tab`, and run it from the address bar on any video page to send the page HTML straight into Pull-Tab.
 - **Manual Paste HTML:** Open the target page (`View Source` / `view-source:` on mobile / DevTools), paste the HTML into **Paste HTML** (with an optional Base URL to resolve relative paths), and click extract.
 
 ## Optional Cloudflare Worker Relay
