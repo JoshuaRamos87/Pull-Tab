@@ -214,4 +214,37 @@ test.describe('Static Extraction & Direct Mode', () => {
     expect(cmdWithReferer).toContain("-referer 'https://site.example/watch/123'");
     expect(cmdWithReferer).toMatch(/^ffmpeg -referer 'https:\/\/site\.example\/watch\/123' -user_agent '[^']+' -i 'https:\/\/cdn\.example\/master\.m3u8' -c copy '.+\.mp4'$/);
   });
+
+  test('recognizes explicit extensionless CDN query hints while rejecting generic type=video params', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+
+    const checks = await page.evaluate(async () => {
+      const { isDirectMediaUrl } = await import('/js/extractor.js');
+      return {
+        mimeMp4: isDirectMediaUrl('https://cdn.example/stream?mime=video/mp4'),
+        fileHls: isDirectMediaUrl('https://cdn.example/get?file=demo.m3u8'),
+        formatMpd: isDirectMediaUrl('https://cdn.example/manifest?format=mpd'),
+        genericPage: isDirectMediaUrl('https://site.example/watch?type=video'),
+      };
+    });
+
+    expect(checks.mimeMp4.isMedia).toBe(true);
+    expect(checks.mimeMp4.format).toBe('mp4');
+    expect(checks.fileHls.isMedia).toBe(true);
+    expect(checks.fileHls.kind).toBe('hls');
+    expect(checks.formatMpd.isMedia).toBe(true);
+    expect(checks.formatMpd.kind).toBe('dash');
+    expect(checks.genericPage.isMedia).toBe(false);
+
+    await page.locator('#tab-html').click();
+    await page
+      .locator('#html-source-input')
+      .fill('<video src="https://cdn.example/clip?mime=video/mp4"></video>');
+    await page.locator('#extract-html-btn').click();
+
+    await expect(page.locator('[data-testid="video-card"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="video-card"]')).toContainText('https://cdn.example/clip?mime=video/mp4');
+  });
 });

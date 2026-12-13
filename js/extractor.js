@@ -6,7 +6,8 @@
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv']);
 const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'wav', 'ogg']);
 const HLS_EXTENSIONS = new Set(['m3u8']);
-const SCRIPT_MEDIA_EXTENSIONS = new Set(['mp4', 'webm', 'm3u8', 'mov', 'ogv', 'm4v']);
+const DASH_EXTENSIONS = new Set(['mpd']);
+const SCRIPT_MEDIA_EXTENSIONS = new Set(['mp4', 'webm', 'm3u8', 'mpd', 'mov', 'ogv', 'm4v']);
 
 const MIME_BY_FORMAT = {
   mp4: 'video/mp4',
@@ -16,6 +17,7 @@ const MIME_BY_FORMAT = {
   ogv: 'video/ogg',
   ogg: 'audio/ogg',
   m3u8: 'application/vnd.apple.mpegurl',
+  mpd: 'application/dash+xml',
   mp3: 'audio/mpeg',
   m4a: 'audio/mp4',
   wav: 'audio/wav',
@@ -32,6 +34,7 @@ const FORMAT_BY_MIME = {
   'application/x-mpegurl': 'm3u8',
   'audio/mpegurl': 'm3u8',
   'audio/x-mpegurl': 'm3u8',
+  'application/dash+xml': 'mpd',
   'audio/mpeg': 'mp3',
   'audio/mp3': 'mp3',
   'audio/mp4': 'm4a',
@@ -47,6 +50,7 @@ const SOURCE_PRIORITY = {
   opengraph: 4,
   twitter: 3,
   'hls-variant': 3,
+  'dash-variant': 3,
   'direct-url': 3,
   'worker-media': 3,
   anchor: 2,
@@ -110,6 +114,47 @@ export function normalizeHttpUrl(rawUrl, baseUrl = '') {
   return parsed.href;
 }
 
+function classifyExtension(rawExt) {
+  const ext = String(rawExt || '').replace(/^\./, '').trim().toLowerCase();
+  if (!ext) return null;
+  if (HLS_EXTENSIONS.has(ext)) {
+    return { isMedia: true, kind: 'hls', format: ext };
+  }
+  if (DASH_EXTENSIONS.has(ext)) {
+    return { isMedia: true, kind: 'dash', format: ext };
+  }
+  if (VIDEO_EXTENSIONS.has(ext)) {
+    return { isMedia: true, kind: 'video', format: ext };
+  }
+  if (AUDIO_EXTENSIONS.has(ext)) {
+    return { isMedia: true, kind: 'audio', format: ext };
+  }
+  return null;
+}
+
+function classifyMimeHint(rawMime) {
+  const mime = cleanMimeType(rawMime);
+  if (!mime || !mime.includes('/')) return null;
+  if (mime.includes('mpegurl')) {
+    return { isMedia: true, kind: 'hls', format: 'm3u8' };
+  }
+  if (mime.includes('dash+xml')) {
+    return { isMedia: true, kind: 'dash', format: 'mpd' };
+  }
+  if (FORMAT_BY_MIME[mime]) {
+    return classifyExtension(FORMAT_BY_MIME[mime]);
+  }
+  if (mime.startsWith('video/')) {
+    const sub = mime.slice(6).replace(/[^a-z0-9]/g, '');
+    return { isMedia: true, kind: 'video', format: sub || 'mp4' };
+  }
+  if (mime.startsWith('audio/')) {
+    const sub = mime.slice(6).replace(/[^a-z0-9]/g, '');
+    return { isMedia: true, kind: 'audio', format: sub || 'mp3' };
+  }
+  return null;
+}
+
 /**
  * Inspect a URL string to determine if it points directly to a recognized media file.
  */
@@ -142,17 +187,37 @@ export function isDirectMediaUrl(urlString) {
   const pathname = (parsed.pathname || '').replace(/\/+$/, '');
   const lastSegment = pathname.split('/').pop() || '';
   const extMatch = lastSegment.match(/\.([a-zA-Z0-9]+)$/);
-  if (!extMatch) return empty;
+  if (extMatch) {
+    return classifyExtension(extMatch[1]) || empty;
+  }
 
-  const ext = extMatch[1].toLowerCase();
-  if (HLS_EXTENSIONS.has(ext)) {
-    return { isMedia: true, kind: 'hls', format: ext };
+  // Inspect explicit query-parameter hints when the path has no extension
+  for (const param of ['mime', 'content_type', 'content-type', 'type']) {
+    const val = parsed.searchParams.get(param);
+    if (val) {
+      const hit = classifyMimeHint(val);
+      if (hit) return hit;
+    }
   }
-  if (VIDEO_EXTENSIONS.has(ext)) {
-    return { isMedia: true, kind: 'video', format: ext };
+
+  for (const param of ['ext', 'format']) {
+    const val = parsed.searchParams.get(param);
+    if (val) {
+      const hit = classifyExtension(val) || classifyMimeHint(val);
+      if (hit) return hit;
+    }
   }
-  if (AUDIO_EXTENSIONS.has(ext)) {
-    return { isMedia: true, kind: 'audio', format: ext };
+
+  for (const param of ['file', 'filename']) {
+    const val = parsed.searchParams.get(param);
+    if (val) {
+      const cleanName = val.trim().replace(/\/+$/, '').split('/').pop() || '';
+      const fExtMatch = cleanName.match(/\.([a-zA-Z0-9]+)$/);
+      if (fExtMatch) {
+        const hit = classifyExtension(fExtMatch[1]);
+        if (hit) return hit;
+      }
+    }
   }
 
   return empty;
@@ -249,6 +314,17 @@ function cleanMimeType(rawMime) {
   return rawMime.split(';')[0].trim().toLowerCase();
 }
 
+function resolveStreamKind(formatHint, mediaInfo, rawMime = '') {
+  const cleaned = cleanMimeType(rawMime);
+  if (formatHint === 'm3u8' || mediaInfo?.kind === 'hls' || cleaned.includes('mpegurl')) {
+    return 'hls';
+  }
+  if (formatHint === 'mpd' || mediaInfo?.kind === 'dash' || cleaned.includes('dash+xml')) {
+    return 'dash';
+  }
+  return 'video';
+}
+
 export function buildVideoItem({
   url,
   title = '',
@@ -264,6 +340,10 @@ export function buildVideoItem({
   thumbnail = '',
   sourceTag = 'video',
   bandwidth = null,
+  drm = false,
+  drmSystems = [],
+  manifestUrl = '',
+  variantKey = '',
   _hasExplicitTitle = false,
 } = {}) {
   const mediaInfo = isDirectMediaUrl(url);
@@ -280,6 +360,8 @@ export function buildVideoItem({
   if (!resolvedKind) {
     if (mediaInfo.kind === 'hls' || resolvedFormat === 'm3u8' || cleanedMime.includes('mpegurl')) {
       resolvedKind = 'hls';
+    } else if (mediaInfo.kind === 'dash' || resolvedFormat === 'mpd' || cleanedMime.includes('dash+xml')) {
+      resolvedKind = 'dash';
     } else {
       resolvedKind = 'video';
     }
@@ -295,9 +377,12 @@ export function buildVideoItem({
   const numSize = Number.isFinite(Number(sizeBytes)) && Number(sizeBytes) >= 0 ? Math.round(Number(sizeBytes)) : null;
   const resolvedQuality = quality || inferQuality(numWidth, numHeight, url);
   const trimmedTitle = typeof title === 'string' ? title.trim() : '';
+  const cleanDrmSystems = Array.isArray(drmSystems)
+    ? Array.from(new Set(drmSystems.map((s) => String(s || '').trim()).filter(Boolean)))
+    : [];
 
   const item = {
-    id: `vid_${hashUrl(url)}`,
+    id: `vid_${hashUrl(variantKey ? `${url}::${variantKey}` : url)}`,
     url,
     title: trimmedTitle || resolvedFilename,
     filename: resolvedFilename,
@@ -312,6 +397,10 @@ export function buildVideoItem({
     thumbnail: typeof thumbnail === 'string' ? thumbnail : '',
     sourceTag,
     bandwidth: numBandwidth,
+    drm: Boolean(drm || cleanDrmSystems.length > 0),
+    drmSystems: cleanDrmSystems,
+    manifestUrl: typeof manifestUrl === 'string' ? manifestUrl : '',
+    variantKey: typeof variantKey === 'string' ? variantKey : '',
   };
 
   Object.defineProperty(item, '_hasExplicitTitle', {
@@ -331,7 +420,7 @@ export function sortVideoItems(videos) {
 
     const tier = (item, rank) => {
       if (item.kind === 'video' && rank >= 720) return 0;
-      if (item.kind === 'hls') return 1;
+      if (item.kind === 'hls' || item.kind === 'dash') return 1;
       return 2;
     };
 
@@ -358,13 +447,14 @@ export function sortVideoItems(videos) {
 }
 
 export function dedupeVideoItems(items) {
-  const byUrl = new Map();
+  const byKey = new Map();
 
   for (const candidate of items) {
     if (!candidate || !candidate.url) continue;
-    const existing = byUrl.get(candidate.url);
+    const key = candidate.variantKey ? `${candidate.url}::${candidate.variantKey}` : candidate.url;
+    const existing = byKey.get(key);
     if (!existing) {
-      byUrl.set(candidate.url, candidate);
+      byKey.set(key, candidate);
       continue;
     }
 
@@ -400,13 +490,26 @@ export function dedupeVideoItems(items) {
       existing.quality = candidate.quality;
     }
 
+    if (candidate.drm) {
+      existing.drm = true;
+    }
+    if (Array.isArray(candidate.drmSystems) && candidate.drmSystems.length > 0) {
+      existing.drmSystems = Array.from(new Set([...(existing.drmSystems || []), ...candidate.drmSystems]));
+    }
+    if (!existing.manifestUrl && candidate.manifestUrl) {
+      existing.manifestUrl = candidate.manifestUrl;
+    }
+
     if (existing.kind !== 'hls' && candidate.kind === 'hls') {
       existing.kind = 'hls';
       existing.format = 'm3u8';
+    } else if (existing.kind !== 'hls' && existing.kind !== 'dash' && candidate.kind === 'dash') {
+      existing.kind = 'dash';
+      existing.format = 'mpd';
     }
   }
 
-  return Array.from(byUrl.values());
+  return Array.from(byKey.values());
 }
 
 function parseStreamInfAttributes(attrText) {
@@ -422,11 +525,56 @@ function parseStreamInfAttributes(attrText) {
 }
 
 /**
+ * Inspect HLS playlist text for DRM encryption directives (SAMPLE-AES or vendor KEYFORMAT).
+ */
+export function detectHlsDrm(manifestText) {
+  if (typeof manifestText !== 'string' || !manifestText.trim()) {
+    return { isDrm: false, systems: [] };
+  }
+
+  const systems = new Set();
+  let isDrm = false;
+
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('#EXT-X-KEY:') && !line.startsWith('#EXT-X-SESSION-KEY:')) {
+      continue;
+    }
+    const attrs = parseStreamInfAttributes(line.slice(line.indexOf(':') + 1));
+    const method = (attrs.METHOD || '').toUpperCase();
+    const keyformat = (attrs.KEYFORMAT || '').toLowerCase();
+
+    if (method === 'SAMPLE-AES' || method === 'SAMPLE-AES-CTR' || method === 'SAMPLE-AES-CENC') {
+      isDrm = true;
+    }
+    if (keyformat.includes('edef8ba9-79d6-4ace-a3c8-27dcd51d21ed') || keyformat.includes('widevine')) {
+      isDrm = true;
+      systems.add('Widevine');
+    }
+    if (keyformat.includes('9a04f079-9840-4286-ab92-e65be0885f95') || keyformat.includes('playready')) {
+      isDrm = true;
+      systems.add('PlayReady');
+    }
+    if (keyformat.includes('streamingkeydelivery') || keyformat.includes('fairplay')) {
+      isDrm = true;
+      systems.add('FairPlay');
+    }
+  }
+
+  if (isDrm && systems.size === 0) {
+    systems.add('DRM');
+  }
+
+  return { isDrm, systems: Array.from(systems) };
+}
+
+/**
  * Parse an HLS master playlist (#EXT-X-STREAM-INF) into sorted VideoItem variants.
  */
 export function parseHlsMasterPlaylist(manifestText, baseUrl = '') {
   if (typeof manifestText !== 'string' || !manifestText.trim()) return [];
 
+  const drmInfo = detectHlsDrm(manifestText);
   const lines = manifestText.split(/\r?\n/);
   const variants = [];
   let pendingAttrs = null;
@@ -475,6 +623,8 @@ export function parseHlsMasterPlaylist(manifestText, baseUrl = '') {
           height,
           bandwidth: Number.isFinite(bandwidth) ? bandwidth : null,
           sourceTag: 'hls-variant',
+          drm: drmInfo.isDrm,
+          drmSystems: drmInfo.systems,
           _hasExplicitTitle: Boolean(pendingAttrs.NAME || quality),
         }));
       }
@@ -483,6 +633,204 @@ export function parseHlsMasterPlaylist(manifestText, baseUrl = '') {
   }
 
   return sortVideoItems(dedupeVideoItems(variants));
+}
+
+function childElementsByLocalName(parent, tagName) {
+  if (!parent || !parent.children) return [];
+  const target = tagName.toLowerCase();
+  return Array.from(parent.children).filter(
+    (el) => (el.localName || el.tagName || '').toLowerCase() === target
+  );
+}
+
+function resolveElementBaseUrl(parentBase, element) {
+  const baseChildren = childElementsByLocalName(element, 'baseurl');
+  for (const baseEl of baseChildren) {
+    const text = (baseEl.textContent || '').trim();
+    if (!text) continue;
+    const resolved = normalizeHttpUrl(text, parentBase);
+    if (resolved) return resolved;
+  }
+  return parentBase;
+}
+
+function collectDashDrmInfo(element, inherited = { isDrm: false, systems: [] }) {
+  const systems = new Set(inherited.systems || []);
+  let isDrm = Boolean(inherited.isDrm);
+
+  for (const cp of childElementsByLocalName(element, 'contentprotection')) {
+    const scheme = (cp.getAttribute('schemeIdUri') || '').trim().toLowerCase();
+    const val = (cp.getAttribute('value') || '').trim().toLowerCase();
+    if (scheme.includes('edef8ba9-79d6-4ace-a3c8-27dcd51d21ed') || scheme.includes('widevine')) {
+      isDrm = true;
+      systems.add('Widevine');
+    } else if (scheme.includes('9a04f079-9840-4286-ab92-e65be0885f95') || scheme.includes('playready')) {
+      isDrm = true;
+      systems.add('PlayReady');
+    } else if (scheme.includes('94ce86fb-07ff-4f43-adb8-93d2fa968ca2') || scheme.includes('fairplay') || scheme.includes('apple.fps')) {
+      isDrm = true;
+      systems.add('FairPlay');
+    } else if (scheme.includes('mp4protection')) {
+      if (!val || /^(cenc|cbcs|cens|cbc1)$/i.test(val)) {
+        isDrm = true;
+      }
+    } else if (scheme && !scheme.includes('e2719d58-a985-b3c9-781a-b030af78d30e') && !scheme.includes('clearkey')) {
+      isDrm = true;
+    }
+  }
+
+  return { isDrm, systems: Array.from(systems) };
+}
+
+/**
+ * Parse an MPEG-DASH (.mpd) XML manifest into sorted VideoItem variants and DRM metadata.
+ */
+export function parseDashManifest(xmlText, baseUrl = '') {
+  const empty = { variants: [], isDrm: false, drmSystems: [], duration: null };
+  if (typeof xmlText !== 'string' || !xmlText.trim()) return empty;
+
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  } catch {
+    return empty;
+  }
+
+  const root = doc?.documentElement;
+  if (
+    !root
+    || (root.localName || root.tagName || '').toLowerCase() !== 'mpd'
+    || doc.querySelector('parsererror')
+  ) {
+    return empty;
+  }
+
+  const normalizedManifestUrl = normalizeHttpUrl(baseUrl) || '';
+  const mpdBase = resolveElementBaseUrl(normalizedManifestUrl, root);
+  const durationAttr = (root.getAttribute('mediaPresentationDuration') || '').trim();
+  const duration = durationAttr || null;
+  const mpdDrm = collectDashDrmInfo(root);
+
+  const allDrmSystems = new Set(mpdDrm.systems);
+  let anyDrm = mpdDrm.isDrm;
+  const variants = [];
+
+  const periods = childElementsByLocalName(root, 'period');
+  const periodNodes = periods.length > 0 ? periods : [root];
+
+  for (const periodEl of periodNodes) {
+    const periodBase = resolveElementBaseUrl(mpdBase, periodEl);
+    const periodDrm = periodEl === root ? mpdDrm : collectDashDrmInfo(periodEl, mpdDrm);
+    if (periodDrm.isDrm) anyDrm = true;
+    periodDrm.systems.forEach((s) => allDrmSystems.add(s));
+
+    for (const adaptEl of childElementsByLocalName(periodEl, 'adaptationset')) {
+      const adaptContentType = (adaptEl.getAttribute('contentType') || '').trim().toLowerCase();
+      const adaptMime = cleanMimeType(adaptEl.getAttribute('mimeType') || '');
+      const reps = childElementsByLocalName(adaptEl, 'representation');
+
+      if (
+        adaptContentType === 'audio'
+        || adaptContentType === 'text'
+        || adaptContentType === 'image'
+        || adaptMime.startsWith('audio/')
+        || adaptMime.startsWith('text/')
+      ) {
+        continue;
+      }
+
+      const isVideoAdapt = (
+        adaptContentType === 'video'
+        || adaptMime.startsWith('video/')
+        || reps.some((rep) => {
+          const rMime = cleanMimeType(rep.getAttribute('mimeType') || '');
+          return rMime.startsWith('video/') || parsePositiveInt(rep.getAttribute('height')) !== null;
+        })
+      );
+      if (!isVideoAdapt) continue;
+
+      const adaptBase = resolveElementBaseUrl(periodBase, adaptEl);
+      const adaptDrm = collectDashDrmInfo(adaptEl, periodDrm);
+      if (adaptDrm.isDrm) anyDrm = true;
+      adaptDrm.systems.forEach((s) => allDrmSystems.add(s));
+
+      const adaptHasSegments = (
+        childElementsByLocalName(adaptEl, 'segmenttemplate').length > 0
+        || childElementsByLocalName(adaptEl, 'segmentlist').length > 0
+      );
+
+      reps.forEach((repEl, idx) => {
+        const repDrm = collectDashDrmInfo(repEl, adaptDrm);
+        if (repDrm.isDrm) anyDrm = true;
+        repDrm.systems.forEach((s) => allDrmSystems.add(s));
+
+        const finalSystems = repDrm.systems.length > 0
+          ? repDrm.systems
+          : (repDrm.isDrm ? ['DRM'] : []);
+
+        const width = parsePositiveInt(repEl.getAttribute('width') || adaptEl.getAttribute('width'));
+        const height = parsePositiveInt(repEl.getAttribute('height') || adaptEl.getAttribute('height'));
+        const bwRaw = repEl.getAttribute('bandwidth');
+        const bandwidth = bwRaw ? parseInt(bwRaw, 10) : null;
+        const rawMime = repEl.getAttribute('mimeType') || adaptEl.getAttribute('mimeType') || 'application/dash+xml';
+        const codecs = (repEl.getAttribute('codecs') || adaptEl.getAttribute('codecs') || '').trim();
+        const cleanedRepMime = cleanMimeType(rawMime);
+        const fullMime = codecs ? `${cleanedRepMime || 'application/dash+xml'}; codecs="${codecs}"` : (cleanedRepMime || 'application/dash+xml');
+
+        const repId = (repEl.getAttribute('id') || '').trim();
+        const repBase = resolveElementBaseUrl(adaptBase, repEl);
+        const repHasSegments = (
+          adaptHasSegments
+          || childElementsByLocalName(repEl, 'segmenttemplate').length > 0
+          || childElementsByLocalName(repEl, 'segmentlist').length > 0
+        );
+
+        const directFileUrl = repBase && repBase !== normalizedManifestUrl && !repHasSegments
+          ? repBase
+          : '';
+        const itemUrl = directFileUrl || normalizedManifestUrl;
+        if (!itemUrl) return;
+
+        const directMedia = directFileUrl ? isDirectMediaUrl(directFileUrl) : null;
+        const itemFormat = directFileUrl ? (directMedia?.format || FORMAT_BY_MIME[cleanedRepMime] || 'mp4') : 'mpd';
+        const variantKey = directFileUrl ? '' : (repId || `${width || 0}x${height || 0}_${Number.isFinite(bandwidth) ? bandwidth : idx}`);
+        const quality = inferQuality(width, height, itemUrl, repId);
+        const title = quality
+          ? `DASH Stream (${quality})`
+          : (repId ? `DASH Stream (${repId})` : 'DASH Stream');
+
+        variants.push(buildVideoItem({
+          url: itemUrl,
+          title,
+          format: itemFormat,
+          mimeType: fullMime,
+          kind: 'dash',
+          quality,
+          width,
+          height,
+          duration,
+          bandwidth: Number.isFinite(bandwidth) ? bandwidth : null,
+          sourceTag: 'dash-variant',
+          drm: repDrm.isDrm,
+          drmSystems: finalSystems,
+          manifestUrl: normalizedManifestUrl || itemUrl,
+          variantKey,
+          _hasExplicitTitle: Boolean(quality || repId),
+        }));
+      });
+    }
+  }
+
+  const finalSystems = allDrmSystems.size > 0
+    ? Array.from(allDrmSystems)
+    : (anyDrm ? ['DRM'] : []);
+
+  return {
+    variants: sortVideoItems(dedupeVideoItems(variants)),
+    isDrm: anyDrm,
+    drmSystems: finalSystems,
+    duration,
+  };
 }
 
 function detectEmbedProvider(urlString) {
@@ -802,6 +1150,8 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
       { attr: 'data-video-url', formatHint: '' },
       { attr: 'data-mp4', formatHint: 'mp4' },
       { attr: 'data-hls', formatHint: 'm3u8' },
+      { attr: 'data-dash', formatHint: 'mpd' },
+      { attr: 'data-mpd', formatHint: 'mpd' },
     ];
 
     for (const { attr, formatHint } of videoAttrs) {
@@ -815,7 +1165,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
         url: resolved,
         title: videoTitle,
         format: formatHint || mediaInfo.format || '',
-        kind: formatHint === 'm3u8' ? 'hls' : (mediaInfo.kind === 'hls' ? 'hls' : 'video'),
+        kind: resolveStreamKind(formatHint, mediaInfo),
         width: urlQuality ? null : videoWidth,
         height: urlQuality ? null : videoHeight,
         quality: urlQuality,
@@ -842,6 +1192,8 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
         { attr: 'data-video-url', formatHint: '' },
         { attr: 'data-mp4', formatHint: 'mp4' },
         { attr: 'data-hls', formatHint: 'm3u8' },
+        { attr: 'data-dash', formatHint: 'mpd' },
+        { attr: 'data-mpd', formatHint: 'mpd' },
       ];
 
       for (const { attr, formatHint } of sourceAttrs) {
@@ -856,7 +1208,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
           title: videoTitle,
           format: formatHint || mediaInfo.format || '',
           mimeType: sourceMime,
-          kind: formatHint === 'm3u8' || mediaInfo.kind === 'hls' || sourceMime.toLowerCase().includes('mpegurl') ? 'hls' : 'video',
+          kind: resolveStreamKind(formatHint, mediaInfo, sourceMime),
           quality: explicitQuality,
           thumbnail: poster,
           sourceTag: 'source',
@@ -866,31 +1218,43 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
     }
   }
 
-  // Standalone <source> elements outside <video> and lazy data-video-url/data-mp4/data-hls elements
-  for (const el of doc.querySelectorAll('source, [data-video-url], [data-mp4], [data-hls]')) {
+  // Standalone <source> elements outside <video> and lazy data-video-url/data-mp4/data-hls/data-dash/data-mpd elements
+  for (const el of doc.querySelectorAll('source, [data-video-url], [data-mp4], [data-hls], [data-dash], [data-mpd]')) {
     if (processedSources.has(el) || el.tagName.toLowerCase() === 'video') continue;
     const isSource = el.tagName.toLowerCase() === 'source';
     const elMime = isSource ? (el.getAttribute('type') || '') : '';
+    const cleanedElMime = cleanMimeType(elMime);
     const elTitle = (el.getAttribute('title') || el.getAttribute('data-title') || '').trim();
 
     const attrs = isSource
-      ? ['src', 'data-src', 'data-video-url', 'data-mp4', 'data-hls']
-      : ['data-video-url', 'data-mp4', 'data-hls'];
+      ? ['src', 'data-src', 'data-video-url', 'data-mp4', 'data-hls', 'data-dash', 'data-mpd']
+      : ['data-video-url', 'data-mp4', 'data-hls', 'data-dash', 'data-mpd'];
 
     for (const attr of attrs) {
       const raw = el.getAttribute(attr);
       if (!raw) continue;
       const resolved = normalizeHttpUrl(raw, effectiveBaseUrl);
       if (!resolved) continue;
-      const formatHint = attr === 'data-mp4' ? 'mp4' : (attr === 'data-hls' ? 'm3u8' : '');
+      const formatHint = attr === 'data-mp4'
+        ? 'mp4'
+        : (attr === 'data-hls'
+          ? 'm3u8'
+          : ((attr === 'data-dash' || attr === 'data-mpd') ? 'mpd' : ''));
       const mediaInfo = isDirectMediaUrl(resolved);
-      if (!isSource || mediaInfo.isMedia || elMime.toLowerCase().startsWith('video/') || elMime.toLowerCase().includes('mpegurl') || formatHint) {
+      if (
+        !isSource
+        || mediaInfo.isMedia
+        || cleanedElMime.startsWith('video/')
+        || cleanedElMime.includes('mpegurl')
+        || cleanedElMime.includes('dash+xml')
+        || formatHint
+      ) {
         videoCandidates.push(buildVideoItem({
           url: resolved,
           title: elTitle,
           format: formatHint || mediaInfo.format || '',
           mimeType: elMime,
-          kind: formatHint === 'm3u8' || mediaInfo.kind === 'hls' || elMime.toLowerCase().includes('mpegurl') ? 'hls' : 'video',
+          kind: resolveStreamKind(formatHint, mediaInfo, elMime),
           sourceTag: isSource ? 'source' : 'attribute',
           _hasExplicitTitle: Boolean(elTitle),
         }));
@@ -932,12 +1296,12 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
       let qm;
       while ((qm = qAttrRegex.exec(unescapedAttr)) !== null) {
         const token = qm[1];
-        if (!/\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#]|$)/i.test(token)) continue;
+        if (!/\.(?:mp4|webm|m3u8|mpd|mov|ogv|m4v)\/?(?:[?#]|$)/i.test(token)) continue;
         const schemeCheck = token.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
         if (schemeCheck && !/^https?$/i.test(schemeCheck[1])) continue;
         entries.push({ url: token, mimeType: '', label: '', title: '' });
       }
-      const absAttrRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
+      const absAttrRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mpd|mov|ogv|m4v)\/?(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
       let am;
       while ((am = absAttrRegex.exec(unescapedAttr)) !== null) {
         entries.push({ url: am[0], mimeType: '', label: '', title: '' });
@@ -948,7 +1312,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
         if (!resolved) continue;
         const mediaInfo = isDirectMediaUrl(resolved);
         const cleanedMime = cleanMimeType(entry.mimeType);
-        const isVideoMime = cleanedMime.startsWith('video/') || cleanedMime.includes('mpegurl');
+        const isVideoMime = cleanedMime.startsWith('video/') || cleanedMime.includes('mpegurl') || cleanedMime.includes('dash+xml');
         if (!mediaInfo.isMedia && !isVideoMime) continue;
 
         const explicitQuality = inferQuality(null, null, resolved, entry.label);
@@ -958,7 +1322,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
           title: finalTitle,
           format: mediaInfo.format || '',
           mimeType: entry.mimeType || '',
-          kind: mediaInfo.kind === 'hls' || cleanedMime.includes('mpegurl') ? 'hls' : 'video',
+          kind: resolveStreamKind('', mediaInfo, entry.mimeType),
           quality: explicitQuality,
           thumbnail: elPoster,
           sourceTag: 'attribute',
@@ -984,7 +1348,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
       title: ogTitle,
       format: mediaInfo.format || '',
       mimeType: og.mimeType,
-      kind: mediaInfo.kind === 'hls' || cleanedMime.includes('mpegurl') ? 'hls' : 'video',
+      kind: resolveStreamKind('', mediaInfo, og.mimeType),
       width: og.width,
       height: og.height,
       thumbnail: ogImage,
@@ -1003,7 +1367,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
         title: twitterTitle || ogTitle,
         format: mediaInfo.format || '',
         mimeType: twitterStreamType,
-        kind: mediaInfo.kind === 'hls' || cleanedMime.includes('mpegurl') ? 'hls' : 'video',
+        kind: resolveStreamKind('', mediaInfo, twitterStreamType),
         thumbnail: twitterImage || ogImage,
         sourceTag: 'twitter',
         _hasExplicitTitle: Boolean(twitterTitle || ogTitle),
@@ -1058,7 +1422,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
           title: voTitle,
           format: mediaInfo.format || '',
           mimeType: voMime,
-          kind: mediaInfo.kind === 'hls' || voMime.toLowerCase().includes('mpegurl') ? 'hls' : 'video',
+          kind: resolveStreamKind('', mediaInfo, voMime),
           width: voWidth,
           height: voHeight,
           duration: voDuration,
@@ -1073,7 +1437,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
         const resolved = normalizeHttpUrl(rawEmbedUrl, effectiveBaseUrl);
         if (!resolved) continue;
         const mediaInfo = isDirectMediaUrl(resolved);
-        if (mediaInfo.isMedia && (mediaInfo.kind === 'video' || mediaInfo.kind === 'hls')) {
+        if (mediaInfo.isMedia && (mediaInfo.kind === 'video' || mediaInfo.kind === 'hls' || mediaInfo.kind === 'dash')) {
           videoCandidates.push(buildVideoItem({
             url: resolved,
             title: voTitle,
@@ -1099,7 +1463,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
     const resolved = normalizeHttpUrl(anchor.getAttribute('href'), effectiveBaseUrl);
     if (!resolved) continue;
     const mediaInfo = isDirectMediaUrl(resolved);
-    if (!mediaInfo.isMedia || (mediaInfo.kind !== 'video' && mediaInfo.kind !== 'hls')) {
+    if (!mediaInfo.isMedia || (mediaInfo.kind !== 'video' && mediaInfo.kind !== 'hls' && mediaInfo.kind !== 'dash')) {
       continue;
     }
     const anchorTitle = (
@@ -1135,7 +1499,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
     let qMatch;
     while ((qMatch = quotedRegex.exec(unescaped)) !== null) {
       const token = qMatch[1];
-      if (!/\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#]|$)/i.test(token)) continue;
+      if (!/\.(?:mp4|webm|m3u8|mpd|mov|ogv|m4v)\/?(?:[?#]|$)/i.test(token)) continue;
       const schemeCheck = token.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
       if (schemeCheck && !/^https?$/i.test(schemeCheck[1])) continue;
 
@@ -1147,13 +1511,13 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
       videoCandidates.push(buildVideoItem({
         url: resolved,
         format: mediaInfo.format,
-        kind: mediaInfo.kind === 'hls' ? 'hls' : 'video',
+        kind: resolveStreamKind('', mediaInfo),
         sourceTag: 'script',
       }));
     }
 
     // Match unquoted absolute http/https media URLs (including trailing-slash URLs)
-    const absRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mov|ogv|m4v)\/?(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
+    const absRegex = /https?:\/\/[^\s"'`<>\\)}\]]+\.(?:mp4|webm|m3u8|mpd|mov|ogv|m4v)\/?(?:[?#][^\s"'`<>\\)}\]]*)?/gi;
     let aMatch;
     while ((aMatch = absRegex.exec(unescaped)) !== null) {
       const resolved = normalizeHttpUrl(aMatch[0], effectiveBaseUrl);
@@ -1164,7 +1528,7 @@ export function extractVideosFromHtml(htmlString, pageUrl = '') {
       videoCandidates.push(buildVideoItem({
         url: resolved,
         format: mediaInfo.format,
-        kind: mediaInfo.kind === 'hls' ? 'hls' : 'video',
+        kind: resolveStreamKind('', mediaInfo),
         sourceTag: 'script',
       }));
     }

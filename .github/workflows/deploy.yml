@@ -76,6 +76,31 @@ jobs:
           mkdir -p _site
           cp index.html config.js _site/
           cp -r css js _site/
+          node -e '
+            const fs = require("node:fs");
+            const v = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const sha = (process.env.GITHUB_SHA || "").slice(0, 7);
+            if (!v || !sha) throw new Error("Missing version or GITHUB_SHA");
+
+            let html = fs.readFileSync("_site/index.html", "utf8");
+            const replacedHtml = html.replaceAll("?v=" + v, "?v=" + v + "-" + sha);
+            if (replacedHtml === html) throw new Error("Failed to stamp index.html");
+            fs.writeFileSync("_site/index.html", replacedHtml);
+
+            let css = fs.readFileSync("_site/css/styles.css", "utf8");
+            const cssTarget = `--pulltab-css-version: "${v}"`;
+            const cssStamped = `--pulltab-css-version: "${v}-${sha}"`;
+            if (!css.includes(cssTarget)) throw new Error("Failed to stamp styles.css");
+            fs.writeFileSync("_site/css/styles.css", css.replaceAll(cssTarget, cssStamped));
+
+            let cfg = fs.readFileSync("_site/config.js", "utf8");
+            const cfgTarget = "window.PULL_TAB_CONFIG = {";
+            if (!cfg.includes(cfgTarget)) throw new Error("Failed to stamp config.js");
+            fs.writeFileSync(
+              "_site/config.js",
+              cfg.replace(cfgTarget, cfgTarget + `\n  buildSha: ${JSON.stringify(sha)},`)
+            );
+          '
           touch _site/.nojekyll
 
       - name: Setup Pages

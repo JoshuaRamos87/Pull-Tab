@@ -169,4 +169,30 @@ test.describe('History, Error States, Clipboard, XSS & Mobile Layout', () => {
     );
     expect(resultsOverflow).toBe(true);
   });
+
+  test('displays app version and detects CSS sync vs stale stylesheet', async ({ page }) => {
+    await page.goto(env.appUrl);
+
+    const headerBadge = page.locator('[data-testid="header-version"]');
+    const footerBadge = page.locator('[data-testid="app-version"]');
+
+    await expect(headerBadge).toContainText('v1.2.0');
+    await expect(footerBadge).toHaveAttribute('data-css-sync', 'ok');
+    await expect(footerBadge).toContainText('v1.2.0');
+    await expect(footerBadge).toContainText('CSS ok');
+
+    await page.route('**/css/styles.css*', async (route) => {
+      const response = await route.fetch();
+      const text = await response.text();
+      await route.fulfill({
+        status: response.status(),
+        headers: response.headers(),
+        body: text.replace(/--pulltab-css-version:\s*"[^"]+"/, '--pulltab-css-version: "1.0.0"'),
+      });
+    });
+
+    await page.reload();
+    await expect(footerBadge).toHaveAttribute('data-css-sync', 'stale');
+    await expect(footerBadge).toContainText(/CSS stale/i);
+  });
 });

@@ -525,8 +525,15 @@ async function fetchWithValidatedRedirects(
  */
 function isMediaResponse(finalUrl, contentTypeHeader) {
   const mime = (contentTypeHeader || '').split(';')[0].trim().toLowerCase();
-  if (mime.includes('mpegurl')) {
+  if (mime.includes('mpegurl') || mime.includes('dash+xml')) {
     return false;
+  }
+  try {
+    if (new URL(finalUrl).pathname.replace(/\/+$/, '').toLowerCase().endsWith('.mpd')) {
+      return false;
+    }
+  } catch {
+    // Ignore URL parse errors
   }
   if (mime.startsWith('video/') || mime.startsWith('audio/')) {
     return true;

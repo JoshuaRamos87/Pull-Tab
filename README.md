@@ -1,8 +1,10 @@
 # Pull-Tab
 
-Pull-Tab is a zero-build, static web utility for inspecting publicly accessible web pages, HTML5 `<video>` tags, OpenGraph/JSON-LD metadata, and HLS (`.m3u8`) manifests to preview and download public media streams.
+Pull-Tab is a zero-build, static web utility for inspecting publicly accessible web pages, HTML5 `<video>` tags, OpenGraph/JSON-LD metadata, HLS (`.m3u8`), and MPEG-DASH (`.mpd`) manifests to preview and download public media streams.
 
-> **Scope:** Pull-Tab works only with publicly accessible HTML5 media and streams. It does not circumvent DRM, paywalls, or authentication.
+> **Scope:** Pull-Tab works only with publicly accessible HTML5 media and streams. It automatically flags DRM-protected streams and disables downloads on them rather than circumventing DRM, paywalls, or authentication.
+
+The app footer and header display the active version (`v1.2.0`) alongside a CSS sync check (`CSS ok` / `CSS stale`) so cached assets are immediately visible after a deploy.
 
 ## Static Frontend Hosting
 

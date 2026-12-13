@@ -307,12 +307,180 @@ function createMockTargetServer(fixtureBytes, getCdnUrl = () => '') {
       return;
     }
 
-    if (pathname === '/media/1080p.m3u8' || pathname === '/media/480p.m3u8') {
+    if (
+      pathname === '/media/1080p.m3u8' ||
+      pathname === '/media/480p.m3u8' ||
+      pathname === '/play/1080p.m3u8' ||
+      pathname === '/play/480p.m3u8'
+    ) {
       res.writeHead(200, {
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Content-Length': String(Buffer.byteLength(variantM3u8)),
       });
       res.end(req.method === 'HEAD' ? undefined : variantM3u8);
+      return;
+    }
+
+    if (pathname === '/dash-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>DASH Sample Stream</title>
+</head>
+<body>
+  <video src="/media/manifest.mpd" poster="/assets/poster.svg"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/media/manifest.mpd') {
+      const mpd = `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2M30S" minBufferTime="PT2S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4" segmentAlignment="true">
+      <SegmentTemplate media="seg-$RepresentationID$-$Number$.m4s" initialization="init-$RepresentationID$.mp4" timescale="1000" duration="4000" startNumber="1"/>
+      <Representation id="1080p" bandwidth="4200000" width="1920" height="1080" codecs="avc1.640028"/>
+      <Representation id="720p" bandwidth="1800000" width="1280" height="720" codecs="avc1.4d401f"/>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" segmentAlignment="true">
+      <SegmentTemplate media="audio-$RepresentationID$-$Number$.m4s" initialization="init-audio.mp4" timescale="1000" duration="4000" startNumber="1"/>
+      <Representation id="audio" bandwidth="128000" codecs="mp4a.40.2"/>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+      res.writeHead(200, {
+        'Content-Type': 'application/dash+xml; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(mpd)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : mpd);
+      return;
+    }
+
+    if (pathname === '/dash-drm-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>DASH DRM Protected</title>
+</head>
+<body>
+  <video src="/media/drm.mpd"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/media/drm.mpd') {
+      const mpd = `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1M0S" minBufferTime="PT2S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4" segmentAlignment="true">
+      <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>
+      <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+      <SegmentTemplate media="drm-$RepresentationID$-$Number$.m4s" initialization="init-drm.mp4" timescale="1000" duration="4000" startNumber="1"/>
+      <Representation id="720p" bandwidth="2000000" width="1280" height="720" codecs="avc1.64001f"/>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+      res.writeHead(200, {
+        'Content-Type': 'application/dash+xml; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(mpd)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : mpd);
+      return;
+    }
+
+    if (pathname === '/hls-drm-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>HLS DRM Protected</title>
+</head>
+<body>
+  <video src="/media/drm-master.m3u8"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/media/drm-master.m3u8') {
+      const drmM3u8 = [
+        '#EXTM3U',
+        '#EXT-X-VERSION:5',
+        '#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay.example/key",KEYFORMAT="com.apple.streamingkeydelivery"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"',
+        '1080p.m3u8',
+        '',
+      ].join('\n');
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(drmM3u8)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : drmM3u8);
+      return;
+    }
+
+    if (pathname === '/extensionless-hls-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Extensionless HLS Stream</title>
+</head>
+<body>
+  <video src="/play/stream-123"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/play/stream-123') {
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(masterM3u8)),
+      });
+      res.end(req.method === 'HEAD' ? undefined : masterM3u8);
+      return;
+    }
+
+    if (pathname === '/ip-locked-page') {
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>IP Locked Media</title>
+</head>
+<body>
+  <video src="/media/ip-locked.webm"></video>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (pathname === '/media/ip-locked.webm') {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, {
+          'Content-Type': 'video/webm',
+          'Content-Length': String(fixtureBytes.length),
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden - IP mismatch');
       return;
     }
 

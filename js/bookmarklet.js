@@ -169,26 +169,26 @@ function S(){
       add(v.currentSrc,'','',1);
       add(v.getAttribute('src')||'','','',0);
       add(v.src,'','',1);
-      ['data-src','data-video-url','data-mp4','data-hls'].forEach(function(k){
-        var tp=k==='data-hls'?'application/vnd.apple.mpegurl':(k==='data-mp4'?'video/mp4':'');
+      ['data-src','data-video-url','data-mp4','data-hls','data-dash','data-mpd'].forEach(function(k){
+        var tp=k==='data-hls'?'application/vnd.apple.mpegurl':((k==='data-dash'||k==='data-mpd')?'application/dash+xml':(k==='data-mp4'?'video/mp4':''));
         add(v.getAttribute(k),tp,'',0);
       });
       v.querySelectorAll('source').forEach(function(s){
         var tp=s.getAttribute('type')||'';
         var lb=s.getAttribute('label')||s.getAttribute('data-quality')||s.getAttribute('res')||'';
         add(s.getAttribute('src')||s.src,tp,lb,0);
-        ['data-src','data-video-url','data-mp4','data-hls'].forEach(function(k){
-          var ktp=tp||(k==='data-hls'?'application/vnd.apple.mpegurl':(k==='data-mp4'?'video/mp4':''));
+        ['data-src','data-video-url','data-mp4','data-hls','data-dash','data-mpd'].forEach(function(k){
+          var ktp=tp||(k==='data-hls'?'application/vnd.apple.mpegurl':((k==='data-dash'||k==='data-mpd')?'application/dash+xml':(k==='data-mp4'?'video/mp4':'')));
           add(s.getAttribute(k),ktp,lb,0);
         });
       });
       q.push('</video>');
     });
-    doc.querySelectorAll('[data-video-url],[data-mp4],[data-hls]').forEach(function(el){
+    doc.querySelectorAll('[data-video-url],[data-mp4],[data-hls],[data-dash],[data-mpd]').forEach(function(el){
       var tn=(el.tagName||'').toLowerCase();
       if(tn==='video'||tn==='source')return;
       var at='',has=0;
-      ['data-video-url','data-mp4','data-hls'].forEach(function(k){
+      ['data-video-url','data-mp4','data-hls','data-dash','data-mpd'].forEach(function(k){
         var val=el.getAttribute(k),rv=absU(val,base);
         if(rv&&!badU(rv)){at+=' '+k+'="'+E(isSub?rv:val)+'"';has=1;seenU[rv]=1;}
       });

@@ -7,6 +7,8 @@ import {
   normalizeHttpUrl,
   isDirectMediaUrl,
   parseHlsMasterPlaylist,
+  parseDashManifest,
+  detectHlsDrm,
   extractVideosFromHtml,
   buildVideoItem,
   dedupeVideoItems,
@@ -15,13 +17,18 @@ import {
 } from './extractor.js';
 
 const MAX_HLS_EXPANSIONS = 5;
+const MAX_DASH_EXPANSIONS = 5;
 const MAX_PROBE_ITEMS = 8;
+const LARGE_BLOB_THRESHOLD_BYTES = 200 * 1024 * 1024;
 
-function createClientError(message, code, status = null) {
+function createClientError(message, code, status = null, upstreamStatus = null) {
   const error = new Error(message);
   error.code = code;
   if (status !== null && status !== undefined) {
     error.status = status;
+  }
+  if (upstreamStatus !== null && upstreamStatus !== undefined) {
+    error.upstreamStatus = upstreamStatus;
   }
   return error;
 }
@@ -217,6 +224,12 @@ export class PullTabClient {
               return variant;
             });
             expansionByUrl.set(item.url, enriched);
+          } else {
+            const drmInfo = detectHlsDrm(fetched.text);
+            if (drmInfo.isDrm) {
+              item.drm = true;
+              item.drmSystems = drmInfo.systems;
+            }
           }
         } catch {
           // Best-effort non-fatal HLS expansion
@@ -229,6 +242,52 @@ export class PullTabClient {
     const expandedList = [];
     for (const item of videos) {
       const variants = expansionByUrl.get(item.url);
+      if (variants && variants.length > 0) {
+        expandedList.push(...variants);
+      } else {
+        expandedList.push(item);
+      }
+    }
+
+    return sortVideoItems(dedupeVideoItems(expandedList));
+  }
+
+  async _expandDashItems(videos, referer = '') {
+    const dashItems = videos
+      .filter((v) => v.kind === 'dash' && v.sourceTag !== 'dash-variant')
+      .slice(0, MAX_DASH_EXPANSIONS);
+    if (dashItems.length === 0) return videos;
+
+    const expansionByUrl = new Map();
+    await Promise.allSettled(
+      dashItems.map(async (item) => {
+        try {
+          const fetched = await this._fetchTextManifest(item.url, referer);
+          if (!fetched || !fetched.text) return;
+          const parsed = parseDashManifest(fetched.text, fetched.finalUrl);
+          if (parsed.variants.length > 0) {
+            const enriched = parsed.variants.map((variant) => {
+              if (!variant.thumbnail && item.thumbnail) {
+                variant.thumbnail = item.thumbnail;
+              }
+              return variant;
+            });
+            expansionByUrl.set(item.url, enriched);
+          } else if (parsed.isDrm) {
+            item.drm = true;
+            item.drmSystems = parsed.drmSystems;
+          }
+        } catch {
+          // Best-effort non-fatal DASH expansion
+        }
+      })
+    );
+
+    if (expansionByUrl.size === 0) return videos;
+
+    const expandedList = [];
+    for (const item of videos) {
+      const variants = item.sourceTag !== 'dash-variant' ? expansionByUrl.get(item.url) : null;
       if (variants && variants.length > 0) {
         expandedList.push(...variants);
       } else {
@@ -253,14 +312,19 @@ export class PullTabClient {
     const referer = normalizeHttpUrl(result.pageUrl || '') || '';
     let videos = result.videos;
 
+    if (this.hasWorker() && videos.some((v) => v.kind === 'video')) {
+      notify('Probing media metadata...');
+      await this._probeDirectVideos(videos, referer);
+    }
+
     if (videos.some((v) => v.kind === 'hls')) {
       notify('Expanding HLS variants...');
       videos = await this._expandHlsItems(videos, referer);
     }
 
-    if (this.hasWorker() && videos.some((v) => v.kind === 'video')) {
-      notify('Probing video file sizes...');
-      await this._probeDirectVideos(videos, referer);
+    if (videos.some((v) => v.kind === 'dash')) {
+      notify('Expanding DASH variants...');
+      videos = await this._expandDashItems(videos, referer);
     }
 
     return {
@@ -295,7 +359,41 @@ export class PullTabClient {
             }
           }
           if (typeof data.contentType === 'string' && data.contentType.trim()) {
-            item.mimeType = data.contentType.split(';')[0].trim().toLowerCase();
+            const cleanedMime = data.contentType.split(';')[0].trim().toLowerCase();
+            item.mimeType = cleanedMime;
+            const urlMedia = isDirectMediaUrl(item.url);
+
+            if (cleanedMime.includes('mpegurl')) {
+              item.kind = 'hls';
+              item.format = 'm3u8';
+              if (!urlMedia.isMedia) {
+                item.filename = deriveFilenameFromUrl(item.url, 'm3u8');
+              }
+            } else if (cleanedMime.includes('dash+xml')) {
+              item.kind = 'dash';
+              item.format = 'mpd';
+              if (!urlMedia.isMedia) {
+                item.filename = deriveFilenameFromUrl(item.url, 'mpd');
+              }
+            } else if ((cleanedMime.startsWith('video/') || cleanedMime.startsWith('audio/')) && !urlMedia.isMedia) {
+              const sub = cleanedMime.split('/')[1] || '';
+              const fmtMap = {
+                quicktime: 'mov',
+                'x-m4v': 'm4v',
+                mpeg: 'mp3',
+                mp4: 'mp4',
+                webm: 'webm',
+                ogg: 'ogg',
+                wav: 'wav',
+                'x-wav': 'wav',
+                'x-m4a': 'm4a',
+              };
+              const resolvedFmt = fmtMap[sub] || sub.replace(/[^a-z0-9]/g, '') || item.format;
+              if (resolvedFmt) {
+                item.format = resolvedFmt;
+                item.filename = deriveFilenameFromUrl(item.url, resolvedFmt);
+              }
+            }
           }
         } catch {
           // Best-effort probe failure is non-fatal
@@ -329,6 +427,7 @@ export class PullTabClient {
     if (directMedia.isMedia) {
       if (directMedia.kind === 'hls') {
         notify('Checking HLS master playlist...');
+        let singleDrm = { isDrm: false, systems: [] };
         try {
           const fetched = await this._fetchTextManifest(url, safeReferer);
           if (fetched?.text) {
@@ -343,6 +442,7 @@ export class PullTabClient {
                 embeds: [],
               };
             }
+            singleDrm = detectHlsDrm(fetched.text);
           }
         } catch {
           // Fall back to single HLS item below
@@ -352,6 +452,8 @@ export class PullTabClient {
           url,
           format: 'm3u8',
           kind: 'hls',
+          drm: singleDrm.isDrm,
+          drmSystems: singleDrm.systems,
           sourceTag: 'direct-url',
         });
         return {
@@ -360,6 +462,49 @@ export class PullTabClient {
           pageUrl: url,
           pagePoster: '',
           videos: [singleHls],
+          embeds: [],
+        };
+      }
+
+      if (directMedia.kind === 'dash') {
+        notify('Checking MPEG-DASH manifest...');
+        let singleDashMeta = { isDrm: false, drmSystems: [], duration: null };
+        try {
+          const fetched = await this._fetchTextManifest(url, safeReferer);
+          if (fetched?.text) {
+            const parsed = parseDashManifest(fetched.text, fetched.finalUrl);
+            if (parsed.variants.length > 0) {
+              return {
+                mode,
+                pageTitle: deriveFilenameFromUrl(url, 'mpd'),
+                pageUrl: fetched.finalUrl,
+                pagePoster: '',
+                videos: parsed.variants,
+                embeds: [],
+              };
+            }
+            singleDashMeta = parsed;
+          }
+        } catch {
+          // Fall back to single DASH item below
+        }
+
+        const singleDash = buildVideoItem({
+          url,
+          format: 'mpd',
+          kind: 'dash',
+          duration: singleDashMeta.duration,
+          drm: singleDashMeta.isDrm,
+          drmSystems: singleDashMeta.drmSystems,
+          manifestUrl: url,
+          sourceTag: 'direct-url',
+        });
+        return {
+          mode,
+          pageTitle: singleDash.filename,
+          pageUrl: url,
+          pagePoster: '',
+          videos: [singleDash],
           embeds: [],
         };
       }
@@ -413,11 +558,15 @@ export class PullTabClient {
       }
 
       if (!res.ok) {
-        const status = data?.upstreamStatus || res.status;
+        const upstreamStatus = Number.isFinite(Number(data?.upstreamStatus))
+          ? Number(data.upstreamStatus)
+          : null;
+        const status = upstreamStatus || res.status;
         throw createClientError(
           data?.error || `Target request failed with HTTP ${status}.`,
           'HTTP_ERROR',
-          status
+          status,
+          upstreamStatus
         );
       }
 
@@ -457,11 +606,14 @@ export class PullTabClient {
             embeds: [],
           };
         }
+        const drmInfo = detectHlsDrm(body);
         const singleHls = buildVideoItem({
           url: finalUrl,
           format: 'm3u8',
           kind: 'hls',
           mimeType: contentType || 'application/vnd.apple.mpegurl',
+          drm: drmInfo.isDrm,
+          drmSystems: drmInfo.systems,
           sourceTag: 'direct-url',
         });
         return {
@@ -474,18 +626,58 @@ export class PullTabClient {
         };
       }
 
+      const looksLikeMpd = contentType.includes('dash+xml')
+        || (body.includes('<MPD') && /^\s*(?:<\?xml\b|<!DOCTYPE\b|<MPD\b)/i.test(body));
+      if (looksLikeMpd) {
+        const parsedDash = parseDashManifest(body, finalUrl);
+        if (parsedDash.variants.length > 0) {
+          return {
+            mode: 'worker',
+            pageTitle: deriveFilenameFromUrl(finalUrl, 'mpd'),
+            pageUrl: finalUrl,
+            pagePoster: '',
+            videos: parsedDash.variants,
+            embeds: [],
+          };
+        }
+        const singleDash = buildVideoItem({
+          url: finalUrl,
+          format: 'mpd',
+          kind: 'dash',
+          mimeType: contentType || 'application/dash+xml',
+          duration: parsedDash.duration,
+          drm: parsedDash.isDrm,
+          drmSystems: parsedDash.drmSystems,
+          manifestUrl: finalUrl,
+          sourceTag: 'direct-url',
+        });
+        return {
+          mode: 'worker',
+          pageTitle: singleDash.filename,
+          pageUrl: finalUrl,
+          pagePoster: '',
+          videos: [singleDash],
+          embeds: [],
+        };
+      }
+
       notify('Extracting media sources...');
       const extracted = extractVideosFromHtml(body, finalUrl);
       let videos = extracted.videos;
+
+      if (this.hasWorker() && videos.some((v) => v.kind === 'video')) {
+        notify('Probing media metadata...');
+        await this._probeDirectVideos(videos, finalUrl);
+      }
 
       if (videos.some((v) => v.kind === 'hls')) {
         notify('Expanding HLS variants...');
         videos = await this._expandHlsItems(videos, finalUrl);
       }
 
-      if (videos.some((v) => v.kind === 'video')) {
-        notify('Probing video file sizes...');
-        await this._probeDirectVideos(videos, finalUrl);
+      if (videos.some((v) => v.kind === 'dash')) {
+        notify('Expanding DASH variants...');
+        videos = await this._expandDashItems(videos, finalUrl);
       }
 
       const sortedVideos = sortVideoItems(videos);
@@ -567,11 +759,14 @@ export class PullTabClient {
           embeds: [],
         };
       }
+      const drmInfo = detectHlsDrm(bodyText);
       const singleHls = buildVideoItem({
         url: finalUrl,
         format: 'm3u8',
         kind: 'hls',
         mimeType: ct || 'application/vnd.apple.mpegurl',
+        drm: drmInfo.isDrm,
+        drmSystems: drmInfo.systems,
         sourceTag: 'direct-url',
       });
       return {
@@ -584,11 +779,49 @@ export class PullTabClient {
       };
     }
 
+    const looksLikeDirectMpd = ct.includes('dash+xml')
+      || (bodyText.includes('<MPD') && /^\s*(?:<\?xml\b|<!DOCTYPE\b|<MPD\b)/i.test(bodyText));
+    if (looksLikeDirectMpd) {
+      const parsedDash = parseDashManifest(bodyText, finalUrl);
+      if (parsedDash.variants.length > 0) {
+        return {
+          mode: 'direct',
+          pageTitle: deriveFilenameFromUrl(finalUrl, 'mpd'),
+          pageUrl: finalUrl,
+          pagePoster: '',
+          videos: parsedDash.variants,
+          embeds: [],
+        };
+      }
+      const singleDash = buildVideoItem({
+        url: finalUrl,
+        format: 'mpd',
+        kind: 'dash',
+        mimeType: ct || 'application/dash+xml',
+        duration: parsedDash.duration,
+        drm: parsedDash.isDrm,
+        drmSystems: parsedDash.drmSystems,
+        manifestUrl: finalUrl,
+        sourceTag: 'direct-url',
+      });
+      return {
+        mode: 'direct',
+        pageTitle: singleDash.filename,
+        pageUrl: finalUrl,
+        pagePoster: '',
+        videos: [singleDash],
+        embeds: [],
+      };
+    }
+
     notify('Extracting media sources...');
     const extracted = extractVideosFromHtml(bodyText, finalUrl);
     let videos = extracted.videos;
     if (videos.some((v) => v.kind === 'hls')) {
       videos = await this._expandHlsItems(videos, finalUrl);
+    }
+    if (videos.some((v) => v.kind === 'dash')) {
+      videos = await this._expandDashItems(videos, finalUrl);
     }
 
     return {
@@ -601,7 +834,14 @@ export class PullTabClient {
     };
   }
 
-  async downloadVideo(videoItem, { referer = '', onProgress } = {}) {
+  async downloadVideo(videoItem, { referer = '', onProgress, largeFileThresholdBytes = LARGE_BLOB_THRESHOLD_BYTES } = {}) {
+    if (videoItem?.drm) {
+      throw createClientError(
+        'DRM-protected streams cannot be downloaded client-side.',
+        'DRM_PROTECTED'
+      );
+    }
+
     const safeUrl = normalizeHttpUrl(videoItem?.url);
     if (!safeUrl) {
       throw createClientError('Invalid video download URL.', 'INVALID_URL');
@@ -612,21 +852,139 @@ export class PullTabClient {
       : deriveFilenameFromUrl(safeUrl, videoItem?.format || '');
 
     const downloadUrl = this.getDownloadUrl(safeUrl, filename, referer);
+    const threshold = Number.isFinite(Number(largeFileThresholdBytes)) && Number(largeFileThresholdBytes) > 0
+      ? Number(largeFileThresholdBytes)
+      : LARGE_BLOB_THRESHOLD_BYTES;
+    const knownSize = Number(videoItem?.sizeBytes) || 0;
+
+    const triggerDirectAnchorDownload = (targetUrl, downloadName, openNewTab = false) => {
+      const anchor = document.createElement('a');
+      anchor.href = targetUrl;
+      anchor.download = downloadName;
+      if (openNewTab) {
+        anchor.target = '_blank';
+      }
+      anchor.rel = 'noopener';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    };
+
+    const parseErrorAndThrow = async (res) => {
+      let errData = null;
+      try {
+        errData = await res.json();
+      } catch {
+        errData = null;
+      }
+      const upstreamStatus = Number.isFinite(Number(errData?.upstreamStatus))
+        ? Number(errData.upstreamStatus)
+        : null;
+      throw createClientError(
+        errData?.error || `Download failed with HTTP ${res.status}.`,
+        'HTTP_ERROR',
+        res.status,
+        upstreamStatus
+      );
+    };
+
+    if (knownSize >= threshold) {
+      if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+        let fileHandle;
+        try {
+          fileHandle = await window.showSaveFilePicker({ suggestedName: filename });
+        } catch (err) {
+          if (err?.name === 'AbortError') {
+            return { cancelled: true, filename };
+          }
+          throw createClientError(err?.message || 'Unable to open save file picker.', 'SAVE_PICKER_ERROR');
+        }
+
+        let streamRes;
+        try {
+          streamRes = await fetch(downloadUrl);
+        } catch (err) {
+          throw createClientError(err?.message || 'Failed to download video.', 'FETCH_ERROR');
+        }
+
+        if (!streamRes.ok) {
+          await parseErrorAndThrow(streamRes);
+        }
+
+        const contentLenHeader = streamRes.headers.get('content-length');
+        const parsedStreamTotal = contentLenHeader ? parseInt(contentLenHeader, 10) : 0;
+        const streamTotal = Number.isFinite(parsedStreamTotal) && parsedStreamTotal > 0 ? parsedStreamTotal : knownSize;
+        const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now();
+
+        const reportStream = (loadedBytes, done = false) => {
+          if (typeof onProgress !== 'function') return;
+          const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now();
+          const elapsedSec = Math.max((now - startedAt) / 1000, 0.001);
+          onProgress({
+            loaded: loadedBytes,
+            total: done ? (streamTotal || loadedBytes) : streamTotal,
+            percent: done ? 100 : (streamTotal > 0 ? Math.min(100, Math.round((loadedBytes / streamTotal) * 100)) : null),
+            speedBps: Math.round(loadedBytes / elapsedSec),
+          });
+        };
+
+        const writable = await fileHandle.createWritable();
+        let loaded = 0;
+        try {
+          if (streamRes.body && typeof streamRes.body.getReader === 'function') {
+            const reader = streamRes.body.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                await writable.write(value);
+                loaded += value.byteLength;
+                reportStream(loaded, false);
+              }
+            }
+          } else {
+            const buf = new Uint8Array(await streamRes.arrayBuffer());
+            if (buf.byteLength > 0) {
+              await writable.write(buf);
+              loaded = buf.byteLength;
+            }
+          }
+          await writable.close();
+          reportStream(loaded, true);
+        } catch (err) {
+          try {
+            await writable.abort?.();
+          } catch {
+            // Ignore abort errors
+          }
+          throw err;
+        }
+
+        return {
+          fallback: false,
+          streamedToDisk: true,
+          filename,
+          sizeBytes: loaded,
+        };
+      }
+
+      if (this.hasWorker()) {
+        triggerDirectAnchorDownload(downloadUrl, filename, false);
+        return { fallback: true, streamedDirect: true, filename };
+      }
+    }
 
     let response;
     try {
       response = await fetch(downloadUrl);
     } catch (err) {
       if (!this.hasWorker() && err && err.name === 'TypeError') {
-        const anchor = document.createElement('a');
-        anchor.href = safeUrl;
-        anchor.download = filename;
-        anchor.target = '_blank';
-        anchor.rel = 'noopener';
-        anchor.style.display = 'none';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
+        triggerDirectAnchorDownload(safeUrl, filename, true);
         return { fallback: true, filename };
       }
       throw createClientError(
@@ -636,16 +994,23 @@ export class PullTabClient {
     }
 
     if (!response.ok) {
-      throw createClientError(
-        `Download failed with HTTP ${response.status}.`,
-        'HTTP_ERROR',
-        response.status
-      );
+      await parseErrorAndThrow(response);
     }
 
     const contentLengthHeader = response.headers.get('content-length');
     const parsedTotal = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
     const total = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : 0;
+
+    if (total >= threshold && this.hasWorker()) {
+      try {
+        await response.body?.cancel?.();
+      } catch {
+        // Ignore stream cancel errors
+      }
+      triggerDirectAnchorDownload(downloadUrl, filename, false);
+      return { fallback: true, streamedDirect: true, filename };
+    }
+
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
@@ -701,13 +1066,7 @@ export class PullTabClient {
 
     const objectUrl = URL.createObjectURL(blob);
     try {
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = filename;
-      anchor.style.display = 'none';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      triggerDirectAnchorDownload(objectUrl, filename, false);
     } finally {
       setTimeout(() => {
         try {

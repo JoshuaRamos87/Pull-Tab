@@ -1,5 +1,6 @@
 import { normalizeHttpUrl, formatBytes } from './extractor.js';
 import { PullTabClient } from './client.js';
+import { APP_VERSION } from './version.js';
 import {
   buildBookmarkletCode,
   decodeBookmarkletHash,
@@ -20,6 +21,7 @@ import {
 import {
   getElements,
   applyTheme,
+  renderAppVersion,
   setActiveTab,
   updateWorkerIndicator,
   setLoading,
@@ -27,6 +29,7 @@ import {
   clearStatus,
   showCorsHelp,
   hideCorsHelp,
+  showDownloadAuthRecovery,
   showWorkerBlockedHelp,
   hideWorkerBlockedHelp,
   renderResults,
@@ -114,6 +117,7 @@ function initApp() {
   };
 
   applyTheme(els, resolveInitialTheme(getTheme()));
+  renderAppVersion(els, APP_VERSION, window.PULL_TAB_CONFIG?.buildSha || '');
   updateWorkerIndicator(els, client.getWorkerUrl());
   setActiveTab(els, 'url');
 
@@ -126,11 +130,15 @@ function initApp() {
       }
     },
 
-    async onDownload(video, { downloadBtn, progressEl }) {
+    async onDownload(video, { downloadBtn, progressEl, recoveryEl }) {
       downloadBtn.disabled = true;
       progressEl.hidden = false;
       delete progressEl.dataset.state;
       progressEl.textContent = 'Starting download…';
+      if (recoveryEl) {
+        recoveryEl.hidden = true;
+        recoveryEl.replaceChildren();
+      }
 
       try {
         const outcome = await client.downloadVideo(video, {
@@ -140,16 +148,41 @@ function initApp() {
           }
         });
 
-        if (outcome?.fallback) {
+        if (outcome?.cancelled) {
+          progressEl.textContent = 'Save cancelled';
+        } else if (outcome?.streamedToDisk) {
+          progressEl.textContent = '100% · Saved directly to disk';
+        } else if (outcome?.streamedDirect) {
+          progressEl.textContent = 'Streaming download started in browser';
+        } else if (outcome?.fallback) {
           progressEl.textContent = 'Opened direct download';
         } else {
           progressEl.textContent = '100% · Download complete';
         }
       } catch (err) {
         progressEl.dataset.state = 'error';
-        progressEl.textContent = err?.message || 'Download failed';
+        const isAuthBlock =
+          err?.upstreamStatus === 403 ||
+          err?.upstreamStatus === 401 ||
+          err?.status === 403 ||
+          err?.status === 401;
+        if (isAuthBlock && recoveryEl) {
+          progressEl.textContent = `Worker download blocked (HTTP ${err.upstreamStatus || err.status}).`;
+          showDownloadAuthRecovery(recoveryEl, video, state.currentPageUrl, {
+            async onCopyYtdlp(command, button) {
+              const copied = await copyTextToClipboard(command);
+              if (copied) {
+                flashButtonLabel(button, 'Copied');
+              } else {
+                showStatus(els, 'Unable to copy yt-dlp command to clipboard.', 'warning');
+              }
+            }
+          });
+        } else {
+          progressEl.textContent = err?.message || 'Download failed';
+        }
       } finally {
-        downloadBtn.disabled = false;
+        downloadBtn.disabled = Boolean(video?.drm);
       }
     },
 

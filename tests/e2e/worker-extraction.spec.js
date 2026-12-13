@@ -269,7 +269,7 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
   test('bootstraps Worker URL from config.js and persists explicit reset to Direct Mode across reload', async ({
     page,
   }) => {
-    await page.route('**/config.js', async (route) => {
+    await page.route('**/config.js*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/javascript; charset=utf-8',
@@ -437,5 +437,200 @@ test.describe('Worker Proxy Extraction, Streaming, Download & SSRF', () => {
 
     await expect(page.locator('#results-list')).toContainText('720p');
     await expect(page.locator('#results-list')).toContainText('480p');
+  });
+
+  test('extracts MPEG-DASH (.mpd) variants, filters via DASH chip, and copies header-aware ffmpeg command', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/dash-page`);
+    await page.locator('#extract-btn').click();
+
+    const dashCards = page.locator('[data-testid="video-card"][data-video-kind="dash"]');
+    await expect(async () => {
+      expect(await dashCards.count()).toBeGreaterThanOrEqual(2);
+    }).toPass();
+
+    await expect(page.locator('#results-list')).toContainText('1080p');
+    await expect(page.locator('#results-list')).toContainText('720p');
+    await expect(dashCards.first().locator('[data-testid="download-btn"]')).toContainText('Save .mpd');
+
+    await page.locator('#results-filter-bar [data-filter="hls"]').click();
+    await expect(page.locator('#empty-results')).toBeVisible();
+
+    await page.locator('#results-filter-bar [data-filter="dash"]').click();
+    await expect(dashCards.first()).toBeVisible();
+
+    await dashCards.first().locator('[data-testid="copy-ffmpeg-btn"]').click();
+    const ffmpegCmd = await page.evaluate(() => navigator.clipboard.readText());
+    expect(ffmpegCmd).toContain(`-referer '${env.targetUrl}/dash-page'`);
+    expect(ffmpegCmd).toContain(`-i '${env.targetUrl}/media/manifest.mpd'`);
+  });
+
+  test('probes extensionless media URL before manifest expansion and expands HLS variants', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/extensionless-hls-page`);
+    await page.locator('#extract-btn').click();
+
+    const hlsCards = page.locator('[data-testid="video-card"][data-video-kind="hls"]');
+    await expect(async () => {
+      expect(await hlsCards.count()).toBeGreaterThanOrEqual(2);
+    }).toPass();
+
+    await expect(page.locator('#results-list')).toContainText('1080p');
+    await expect(page.locator('#results-list')).toContainText('480p');
+  });
+
+  test('detects DRM in DASH and HLS manifests, shows badge, and disables downloads', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/dash-drm-page`);
+    await page.locator('#extract-btn').click();
+
+    const dashDrmBadge = page.locator('[data-testid="drm-badge"]').first();
+    await expect(dashDrmBadge).toBeVisible();
+    await expect(dashDrmBadge).toContainText(/Widevine/i);
+    await expect(page.locator('[data-testid="download-btn"]').first()).toBeDisabled();
+    await expect(page.locator('[data-testid="download-btn"]').first()).toContainText('DRM Protected');
+    await expect(page.locator('[data-testid="preview-btn"]').first()).toBeDisabled();
+    await expect(page.locator('[data-testid="copy-link-btn"]').first()).toBeEnabled();
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/hls-drm-page`);
+    await page.locator('#extract-btn').click();
+
+    const hlsDrmBadge = page.locator('[data-testid="drm-badge"]').first();
+    await expect(hlsDrmBadge).toBeVisible();
+    await expect(hlsDrmBadge).toContainText(/FairPlay|SAMPLE-AES/i);
+    await expect(page.locator('[data-testid="download-btn"]').first()).toBeDisabled();
+    await expect(page.locator('[data-testid="preview-btn"]').first()).toBeDisabled();
+  });
+
+  test('shows Try Direct Download and Copy yt-dlp recovery UI when Worker hits upstream 403', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(env.appUrl);
+    await configureWorker(page, env.workerUrl);
+
+    await page.locator('#url-input').fill(`${env.targetUrl}/ip-locked-page`);
+    await page.locator('#extract-btn').click();
+
+    const card = page.locator('[data-testid="video-card"]').first();
+    await expect(card).toBeVisible();
+    await card.locator('[data-testid="download-btn"]').click();
+
+    await expect(card.locator('[data-testid="download-progress"]')).toContainText(/403/);
+    const directFallback = card.locator('[data-testid="direct-download-fallback"]');
+    await expect(directFallback).toBeVisible();
+    await expect(directFallback).toHaveAttribute('href', `${env.targetUrl}/media/ip-locked.webm`);
+
+    const copyYtdlpBtn = card.locator('[data-testid="copy-ytdlp-btn"]');
+    await copyYtdlpBtn.click();
+    const ytdlpCmd = await page.evaluate(() => navigator.clipboard.readText());
+    expect(ytdlpCmd).toContain(`--referer '${env.targetUrl}/ip-locked-page'`);
+    expect(ytdlpCmd).toContain(`${env.targetUrl}/media/ip-locked.webm`);
+  });
+
+  test('streams large files via showSaveFilePicker or direct Worker anchor fallback', async ({
+    page,
+  }) => {
+    await page.goto(env.appUrl);
+    const clipUrl = `${env.targetUrl}/media/clip-720p.webm`;
+    const expectedSize = fs.statSync(new URL('../fixtures/sample.webm', import.meta.url)).size;
+
+    const result = await page.evaluate(
+      async ({ workerUrl, url, sizeBytes }) => {
+        const { PullTabClient } = await import('/js/client.js');
+        const client = new PullTabClient({ workerUrl });
+        const itemWithSize = {
+          url,
+          kind: 'video',
+          format: 'webm',
+          filename: 'large-test.webm',
+          sizeBytes,
+        };
+        const itemWithoutSize = {
+          url,
+          kind: 'video',
+          format: 'webm',
+          filename: 'large-unknown.webm',
+        };
+
+        let writtenBytes = 0;
+        let closed = false;
+        window.showSaveFilePicker = async () => ({
+          createWritable: async () => ({
+            write: async (chunk) => {
+              writtenBytes += chunk.byteLength;
+            },
+            close: async () => {
+              closed = true;
+            },
+            abort: async () => {},
+          }),
+        });
+
+        const diskOutcome = await client.downloadVideo(itemWithSize, {
+          referer: url,
+          largeFileThresholdBytes: 1024,
+        });
+
+        delete window.showSaveFilePicker;
+
+        let capturedAnchor = null;
+        const origClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          capturedAnchor = {
+            href: this.href,
+            rel: this.rel,
+            download: this.download,
+          };
+        };
+
+        try {
+          const directOutcome = await client.downloadVideo(itemWithSize, {
+            referer: url,
+            largeFileThresholdBytes: 1024,
+          });
+          const unknownSizeOutcome = await client.downloadVideo(itemWithoutSize, {
+            referer: url,
+            largeFileThresholdBytes: 1024,
+          });
+          return {
+            diskOutcome,
+            writtenBytes,
+            closed,
+            directOutcome,
+            unknownSizeOutcome,
+            capturedAnchor,
+          };
+        } finally {
+          HTMLAnchorElement.prototype.click = origClick;
+        }
+      },
+      { workerUrl: env.workerUrl, url: clipUrl, sizeBytes: expectedSize },
+    );
+
+    expect(result.diskOutcome.streamedToDisk).toBe(true);
+    expect(result.closed).toBe(true);
+    expect(result.writtenBytes).toBe(expectedSize);
+
+    expect(result.directOutcome.streamedDirect).toBe(true);
+    expect(result.unknownSizeOutcome.streamedDirect).toBe(true);
+    expect(result.capturedAnchor.href).toContain('/api/download?');
+    expect(result.capturedAnchor.href).toContain(encodeURIComponent(clipUrl));
+    expect(result.capturedAnchor.rel).not.toContain('noreferrer');
   });
 });

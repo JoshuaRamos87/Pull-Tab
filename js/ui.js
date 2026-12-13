@@ -74,6 +74,8 @@ export function getElements() {
     workerBlockedBookmarkletBtn: document.getElementById('worker-blocked-bookmarklet-btn'),
     openBookmarkletBtn: document.getElementById('open-bookmarklet-btn'),
     footerBookmarkletBtn: document.getElementById('footer-bookmarklet-btn'),
+    headerVersionBadge: document.getElementById('header-version-badge'),
+    appVersionBadge: document.getElementById('app-version-badge'),
 
     capabilitiesStrip: document.getElementById('capabilities-strip'),
 
@@ -125,6 +127,37 @@ export function applyTheme(els, theme) {
     els.themeToggleBtn.setAttribute('aria-label', nextLabel);
     els.themeToggleBtn.setAttribute('title', nextLabel);
     els.themeToggleBtn.setAttribute('aria-pressed', resolved === 'dark' ? 'true' : 'false');
+  }
+}
+
+export function renderAppVersion(els, appVersion, buildSha = '') {
+  const cleanAppVersion = String(appVersion || '').trim();
+  const cleanSha = String(buildSha || '').trim();
+  const expected = cleanSha ? `${cleanAppVersion}-${cleanSha}` : cleanAppVersion;
+  const rawCssVersion = getComputedStyle(document.documentElement)
+    .getPropertyValue('--pulltab-css-version')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  const cssMatches = Boolean(expected) && rawCssVersion === expected;
+  const versionLabel = cleanSha ? `v${cleanAppVersion} (${cleanSha})` : `v${cleanAppVersion}`;
+
+  if (els.headerVersionBadge) {
+    els.headerVersionBadge.textContent = versionLabel;
+    els.headerVersionBadge.title = cleanSha
+      ? `Pull-Tab v${cleanAppVersion} · Build ${cleanSha}`
+      : `Pull-Tab v${cleanAppVersion}`;
+  }
+
+  if (els.appVersionBadge) {
+    els.appVersionBadge.dataset.cssSync = cssMatches ? 'ok' : 'stale';
+    if (cssMatches) {
+      els.appVersionBadge.textContent = `${versionLabel} · CSS ok`;
+      els.appVersionBadge.title = `JS ${expected} matches loaded CSS (${rawCssVersion})`;
+    } else {
+      const foundLabel = rawCssVersion || 'missing';
+      els.appVersionBadge.textContent = `${versionLabel} · CSS stale (${foundLabel} — hard refresh)`;
+      els.appVersionBadge.title = `JS expects CSS ${expected}, loaded ${foundLabel}. Hard refresh if styles look outdated.`;
+    }
   }
 }
 
@@ -290,11 +323,14 @@ function escapeShellSingleArg(value) {
 const FFMPEG_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-function buildFfmpegHlsCommand(video, referer = '') {
-  const streamUrl = getSafeHttpUrl(video?.url) || String(video?.url || '');
+function buildFfmpegStreamCommand(video, referer = '') {
+  const streamUrl =
+    getSafeHttpUrl(video?.manifestUrl) ||
+    getSafeHttpUrl(video?.url) ||
+    String(video?.manifestUrl || video?.url || '');
   const rawName = String(video?.filename || video?.title || 'video').trim() || 'video';
   const cleanedName = rawName.replace(/[\\/"\r\n\0<>|:*?]/g, '_').replace(/\.+$/, '');
-  const baseName = cleanedName.replace(/\.(m3u8|m3u)$/i, '') || 'video';
+  const baseName = cleanedName.replace(/\.(m3u8|m3u|mpd)$/i, '') || 'video';
   const outputName = /\.(mp4|mkv|ts|mov|webm)$/i.test(baseName) ? baseName : `${baseName}.mp4`;
   const safeReferer = getSafeHttpUrl(referer);
   if (safeReferer) {
@@ -303,13 +339,76 @@ function buildFfmpegHlsCommand(video, referer = '') {
   return `ffmpeg -i '${escapeShellSingleArg(streamUrl)}' -c copy '${escapeShellSingleArg(outputName)}'`;
 }
 
+export function buildYtdlpCommand(video, referer = '') {
+  const targetUrl =
+    getSafeHttpUrl(video?.manifestUrl) ||
+    getSafeHttpUrl(video?.url) ||
+    String(video?.manifestUrl || video?.url || '');
+  const rawName = String(video?.filename || video?.title || 'video').trim() || 'video';
+  const cleanedName = rawName.replace(/[\\/"\r\n\0<>|:*?]/g, '_').replace(/\.+$/, '') || 'video';
+  const outputTemplate = /\.[a-z0-9]{2,5}$/i.test(cleanedName) ? cleanedName : `${cleanedName}.%(ext)s`;
+  const safeReferer = getSafeHttpUrl(referer);
+  if (safeReferer) {
+    return `yt-dlp --referer '${escapeShellSingleArg(safeReferer)}' --user-agent '${escapeShellSingleArg(FFMPEG_USER_AGENT)}' -o '${escapeShellSingleArg(outputTemplate)}' '${escapeShellSingleArg(targetUrl)}'`;
+  }
+  return `yt-dlp --user-agent '${escapeShellSingleArg(FFMPEG_USER_AGENT)}' -o '${escapeShellSingleArg(outputTemplate)}' '${escapeShellSingleArg(targetUrl)}'`;
+}
+
+export function showDownloadAuthRecovery(recoveryEl, video, referer = '', { onCopyYtdlp } = {}) {
+  if (!recoveryEl) return;
+  recoveryEl.replaceChildren();
+  recoveryEl.hidden = false;
+
+  const hintEl = document.createElement('p');
+  hintEl.className = 'recovery-hint';
+  hintEl.textContent =
+    'Blocked by upstream host (403/401 — often IP-locked or session-bound). Try a direct browser download or copy a yt-dlp command:';
+
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'recovery-actions';
+
+  const safeDirectUrl = getSafeHttpUrl(video?.url);
+  if (safeDirectUrl) {
+    const directLink = document.createElement('a');
+    directLink.className = 'recovery-btn';
+    directLink.dataset.testid = 'direct-download-fallback';
+    directLink.href = safeDirectUrl;
+    directLink.target = '_blank';
+    directLink.rel = 'noopener';
+    if (video?.filename) {
+      directLink.download = String(video.filename);
+    }
+    directLink.textContent = 'Try Direct Download';
+    actionsEl.appendChild(directLink);
+  }
+
+  const ytdlpBtn = document.createElement('button');
+  ytdlpBtn.type = 'button';
+  ytdlpBtn.className = 'recovery-btn';
+  ytdlpBtn.dataset.testid = 'copy-ytdlp-btn';
+  ytdlpBtn.textContent = 'Copy yt-dlp';
+  ytdlpBtn.addEventListener('click', () => {
+    onCopyYtdlp?.(buildYtdlpCommand(video, referer), ytdlpBtn);
+  });
+  actionsEl.appendChild(ytdlpBtn);
+
+  recoveryEl.append(hintEl, actionsEl);
+}
+
 function createVideoCard(video, handlers, pageReferer = '') {
-  const isHls = String(video.kind || '').toLowerCase() === 'hls';
+  const kindLower = String(video.kind || 'video').toLowerCase();
+  const isHls = kindLower === 'hls';
+  const isDash = kindLower === 'dash';
+  const isStream = isHls || isDash;
+  const isDrm = Boolean(video.drm);
   const card = document.createElement('article');
   card.className = 'video-card';
   card.dataset.testid = 'video-card';
   card.dataset.videoFormat = String(video.format || 'unknown').toLowerCase();
-  card.dataset.videoKind = String(video.kind || 'video').toLowerCase();
+  card.dataset.videoKind = kindLower;
+  if (isDrm) {
+    card.dataset.drm = 'true';
+  }
 
   const thumbBox = document.createElement('div');
   thumbBox.className = 'video-thumb-box';
@@ -355,7 +454,29 @@ function createVideoCard(video, handlers, pageReferer = '') {
   progressEl.dataset.testid = 'download-progress';
   progressEl.hidden = true;
 
-  body.append(titleEl, metaEl, urlEl, progressEl);
+  const recoveryEl = document.createElement('div');
+  recoveryEl.className = 'download-recovery';
+  recoveryEl.dataset.testid = 'download-recovery';
+  recoveryEl.hidden = true;
+
+  if (isDrm) {
+    const drmSystems =
+      Array.isArray(video.drmSystems) && video.drmSystems.length > 0
+        ? video.drmSystems.join(', ')
+        : 'Encrypted';
+    const drmBadge = document.createElement('span');
+    drmBadge.className = 'drm-badge';
+    drmBadge.dataset.testid = 'drm-badge';
+    drmBadge.textContent = `DRM Protected (${drmSystems})`;
+
+    const drmNote = document.createElement('p');
+    drmNote.className = 'drm-note';
+    drmNote.textContent = 'Encrypted stream detected — Pull-Tab does not bypass DRM.';
+
+    body.append(titleEl, metaEl, drmBadge, drmNote, urlEl, progressEl, recoveryEl);
+  } else {
+    body.append(titleEl, metaEl, urlEl, progressEl, recoveryEl);
+  }
 
   const actions = document.createElement('div');
   actions.className = 'video-card-actions';
@@ -365,6 +486,10 @@ function createVideoCard(video, handlers, pageReferer = '') {
   previewBtn.className = 'card-btn';
   previewBtn.dataset.testid = 'preview-btn';
   previewBtn.textContent = 'Preview';
+  if (isDrm) {
+    previewBtn.disabled = true;
+    previewBtn.title = 'DRM-protected streams cannot be previewed';
+  }
   previewBtn.addEventListener('click', () => {
     handlers.onPreview(video);
   });
@@ -373,9 +498,15 @@ function createVideoCard(video, handlers, pageReferer = '') {
   downloadBtn.type = 'button';
   downloadBtn.className = 'card-btn card-btn-primary';
   downloadBtn.dataset.testid = 'download-btn';
-  downloadBtn.textContent = isHls ? 'Save .m3u8' : 'Download';
+  if (isDrm) {
+    downloadBtn.disabled = true;
+    downloadBtn.textContent = 'DRM Protected';
+    downloadBtn.title = 'DRM-protected streams cannot be downloaded';
+  } else {
+    downloadBtn.textContent = isHls ? 'Save .m3u8' : isDash ? 'Save .mpd' : 'Download';
+  }
   downloadBtn.addEventListener('click', () => {
-    handlers.onDownload(video, { downloadBtn, progressEl });
+    handlers.onDownload(video, { downloadBtn, progressEl, recoveryEl });
   });
 
   const copyBtn = document.createElement('button');
@@ -387,15 +518,17 @@ function createVideoCard(video, handlers, pageReferer = '') {
     handlers.onCopy(video.url, copyBtn);
   });
 
-  if (isHls) {
+  if (isStream) {
     const ffmpegBtn = document.createElement('button');
     ffmpegBtn.type = 'button';
     ffmpegBtn.className = 'card-btn';
     ffmpegBtn.dataset.testid = 'copy-ffmpeg-btn';
     ffmpegBtn.textContent = 'Copy ffmpeg';
-    ffmpegBtn.title = 'Copy ffmpeg command to download and remux this HLS stream to MP4';
+    ffmpegBtn.title = isDash
+      ? 'Copy ffmpeg command to download and remux this DASH stream to MP4'
+      : 'Copy ffmpeg command to download and remux this HLS stream to MP4';
     ffmpegBtn.addEventListener('click', () => {
-      handlers.onCopyFfmpeg?.(buildFfmpegHlsCommand(video, pageReferer), ffmpegBtn);
+      handlers.onCopyFfmpeg?.(buildFfmpegStreamCommand(video, pageReferer), ffmpegBtn);
     });
     actions.append(previewBtn, downloadBtn, ffmpegBtn, copyBtn);
   } else {
@@ -506,7 +639,7 @@ export function renderResults(els, result, handlers) {
 }
 
 export function applyResultsFilter(els, filter = 'all') {
-  const validFilters = new Set(['all', 'video', 'hls', 'embed']);
+  const validFilters = new Set(['all', 'video', 'hls', 'dash', 'embed']);
   const activeFilter = validFilters.has(filter) ? filter : 'all';
 
   const filterButtons = els.resultsFilterBar.querySelectorAll('[data-filter]');
@@ -527,6 +660,8 @@ export function applyResultsFilter(els, filter = 'all') {
       show = kind === 'video' || kind === 'audio';
     } else if (activeFilter === 'hls') {
       show = kind === 'hls';
+    } else if (activeFilter === 'dash') {
+      show = kind === 'dash';
     }
     card.hidden = !show;
     if (show) visibleVideos += 1;

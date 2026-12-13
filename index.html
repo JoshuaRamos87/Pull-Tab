@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
-  <link rel="stylesheet" href="./css/styles.css">
+  <link rel="stylesheet" href="./css/styles.css?v=1.2.0">
 </head>
 <body>
   <header class="site-header">
@@ -22,6 +22,7 @@
           <path d="M16 17.5V23.5M16 23.5L13 20.5M16 23.5L19 20.5" stroke="#E5482E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="brand-wordmark">Pull-Tab</span>
+        <span id="header-version-badge" class="brand-version" data-testid="header-version">v1.2.0</span>
       </a>
 
       <nav class="header-actions" aria-label="Utility controls">
@@ -55,7 +56,7 @@
   <main class="workspace">
     <section class="hero-section" aria-labelledby="hero-heading">
       <h1 id="hero-heading" class="hero-title">Pull video &amp; media from any public page.</h1>
-      <p class="hero-subtitle">Paste a direct media link, public webpage URL, or HTML source to inspect HTML5 streams, HLS variants, and clean download links.</p>
+      <p class="hero-subtitle">Paste a direct media link, public webpage URL, or HTML source to inspect HTML5 streams, HLS/DASH variants, and clean download links.</p>
 
       <div class="extractor-panel">
         <div class="mode-tabs" role="tablist" aria-label="Extraction input mode">
@@ -76,7 +77,7 @@
                 id="url-input"
                 name="url"
                 class="url-input"
-                placeholder="https://example.com/page-with-video or direct .mp4 / .m3u8 URL"
+                placeholder="https://example.com/page-with-video or direct .mp4 / .m3u8 / .mpd URL"
                 autocomplete="off"
                 spellcheck="false"
                 required
@@ -200,6 +201,7 @@
           <button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">All</button>
           <button type="button" class="filter-btn" data-filter="video" aria-pressed="false">Videos</button>
           <button type="button" class="filter-btn" data-filter="hls" aria-pressed="false">HLS</button>
+          <button type="button" class="filter-btn" data-filter="dash" aria-pressed="false">DASH</button>
           <button type="button" class="filter-btn" data-filter="embed" aria-pressed="false">Embeds</button>
         </div>
       </div>
@@ -213,7 +215,7 @@
 
       <div id="empty-results" class="empty-results" hidden>
         <p class="empty-title">No media streams or embeds found</p>
-        <p class="empty-desc">No matching HTML5 videos, HLS playlists, or iframe players were detected on this target.</p>
+        <p class="empty-desc">No matching HTML5 videos, HLS/DASH playlists, or iframe players were detected on this target.</p>
       </div>
     </section>
   </main>
@@ -225,6 +227,8 @@
       <span>Client-side with optional Cloudflare Worker</span>
       <span class="footer-sep" aria-hidden="true">·</span>
       <button type="button" id="footer-bookmarklet-btn" class="footer-link-btn">1-Tap Bookmarklet</button>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <span id="app-version-badge" class="footer-version" data-testid="app-version">v1.2.0</span>
     </div>
   </footer>
 
@@ -385,7 +389,7 @@
     </aside>
   </div>
 
-  <script src="./config.js"></script>
-  <script type="module" src="./js/app.js"></script>
+  <script src="./config.js?v=1.2.0"></script>
+  <script type="module" src="./js/app.js?v=1.2.0"></script>
 </body>
 </html>
